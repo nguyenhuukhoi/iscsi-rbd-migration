@@ -4,7 +4,7 @@ UI chạy trên convert host qua SSH tunnel. Cài đặt và account ở [DEPLOY
 
 ## 1. Đăng nhập và điều hướng
 
-Mở `http://127.0.0.1:8787/` sau khi mở tunnel. Nhập username/password do quản trị cấp. Không có đăng ký hoặc đổi password trong web. Header hiện operator và thời gian phiên còn lại. Đăng xuất hủy phiên, không hủy job.
+Mở `http://127.0.0.1:8787/` sau khi mở tunnel, đúng port đó và đúng `127.0.0.1` chứ không phải `localhost`. Forward sang port local khác (ví dụ `-L 8888:127.0.0.1:8787`) làm web trả `421 wrong Host header`; đổi port phía workstation cần quản trị khai `--origin-port`, xem [DEPLOY.md](DEPLOY.md). Nhập username/password do quản trị cấp. Không có đăng ký hoặc đổi password trong web. Header hiện operator và thời gian phiên còn lại. Đăng xuất hủy phiên, không hủy job.
 
 Một phiên đăng nhập dùng chung toàn hệ thống. Login mới, kể cả account khác, thay phiên cũ. Phiên tối đa 8 h, idle 30 phút. Plan events và batch đang chạy có touch idle; background polling đơn thuần không giữ phiên. Đổi/xóa account được phát hiện ở request tương tác kế tiếp; không bảo đảm mọi stream mở bị ngắt ngay.
 

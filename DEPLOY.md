@@ -308,6 +308,41 @@ ssh -L 8787:127.0.0.1:8787 operator@192.0.2.20
 
 Mở `http://127.0.0.1:8787/`. Port local khác cần web `--origin-port` qua drop-in `ExecStart`; không nới bind ra public. Web sandbox chỉ cho loopback và socket; runner cần quyền network/devices cho child migrate, không áp sandbox PrivateDevices/PrivateNetwork của web lên runner.
 
+#### Tunnel lệch port: 421 wrong Host header
+
+Dùng port local khác port web mà không khai `--origin-port` thì tunnel vẫn lên nhưng mọi request bị web trả `421`. `parse_args` chỉ nhận Host `127.0.0.1:<origin-port hoặc port>` và `localhost:<...>`, nên `-L 8888:127.0.0.1:8787` gửi `Host: 127.0.0.1:8888` và `host_ok()` trượt. Thông báo in đúng port cần mở:
+
+```
+421 wrong Host header: open the UI as http://127.0.0.1:8787/
+```
+
+Đo trên lab (web 8787 chạy không `--origin-port`):
+
+| Forward | Mở ở trình duyệt | HTTP |
+|---|---|---|
+| `-L 8899:127.0.0.1:8787` | `http://127.0.0.1:8899/` | 421 |
+| `-L 8787:127.0.0.1:8787` | `http://127.0.0.1:8787/` | 200 |
+
+Cách thường dùng là trùng port như lệnh `ssh -L` ở trên. Khi port 8787 trên workstation đã bị chiếm thì mới khai origin port, nhớ dòng `ExecStart=` rỗng vì systemd nối thêm chứ không thay thế:
+
+```bash
+sudo mkdir -p /etc/systemd/system/migui-web.service.d
+sudo tee /etc/systemd/system/migui-web.service.d/origin-port.conf >/dev/null <<'EOF'
+[Service]
+ExecStart=
+ExecStart=/opt/migui/bin/migui-web --origin-port 8888
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart migui-web
+```
+
+Restart web hủy phiên đăng nhập (phiên giữ trong RAM) nên operator phải đăng nhập lại; job đang chạy không ảnh hưởng vì nằm dưới `migui-runner`. Drop-in dễ bị bỏ sót khi nâng bản: `install.sh` thay unit nhưng không chạm drop-in, kiểm bằng `systemctl cat migui-web | grep origin-port`.
+
+Hai thứ hay bị đổ nhầm cho tunnel:
+
+- `ssh -L` chỉ bind IPv4. Workstation phân giải `localhost` ra `::1` trước thì trình duyệt báo refused — mở bằng `127.0.0.1`.
+- Shell có `http_proxy` mà `no_proxy` rỗng thì `curl` đẩy cả loopback qua proxy và nhận `503`. Test bằng `curl --noproxy '*'`.
+
 Runner cũng không có `ProtectClock=` (web vẫn có). Trên systemd ≤ 249 (Ubuntu 22.04), `ProtectClock=yes` tự thêm `DeviceAllow=char-rtc r`, và hễ có một dòng `DeviceAllow=` thì `DevicePolicy=auto` thành `closed`: mọi migrate chạy từ UI bị `PermissionError: [Errno 1] Operation not permitted: '/dev/sdX'` khi mở LUN nguồn (CLI chạy từ shell không bị). Unit của các bản trước có dòng này; nâng cấp UI phải chạy lại `install.sh` để thay unit. Installer từ chối khởi động runner khi `systemctl show -p DeviceAllow --value migui-runner` không rỗng (ví dụ một drop-in tự thêm). Kiểm sau khi cài:
 
 ```bash
