@@ -56,7 +56,8 @@ TOUCH_EVERY = 60      # C1: seconds between two touches of a session whose batch
 UI_FEATURES = {"write_check": True, "plan_jobs": 4, "prune": True}  # section 3: GET /api/session
 JOBS_CSV_COLUMNS = ("id", "batch", "kind", "ident", "name", "operator", "state", "rc", "exit_class", "phase",
                     "t_plan", "t_start", "t_stop", "t_end", "volumes_total", "dst_server_id", "notify_rc")
-RUN_OPS = {"vm": "migrate", "vol": "volume", "rollback": "rollback"}
+RUN_OPS = {"vm": "migrate", "vol": "volume", "rollback": "rollback",
+           "restore-source": "restore-source", "failback": "failback"}
 # 16.3: one scrypt at a time in this process (32 MiB each): other logins wait for it
 HASH_LOCK = threading.Lock()
 LOGIN_FAILED = "wrong username or password"
@@ -660,13 +661,14 @@ class Handler(BaseHTTPRequestHandler):
                    "options": body.get("options") or {},
                    "items": [{"ident": i, "ip": ip} if ip else {"ident": i} for i, ip in items]}
             return self.plan_stream(sess, kind, items, msg)
-        if path == "/api/rollback":
+        if path in ("/api/rollback", "/api/restore-source", "/api/failback"):
+            op = path[len("/api/"):]  # rollback | restore-source | failback
             ident = check_ident(body.get("ident"))
-            r = collect(cfg, {"op": "rollback", "session": sess.id, "user": sess.user, "ident": ident})
+            r = collect(cfg, {"op": op, "session": sess.id, "user": sess.user, "ident": ident})
             batch = pick(r, "batch")
             with self.st.mu:
-                sess.remember(batch["id"], "rollback")
-            self.st.audit("rollback-plan", session=sess.id, user=sess.user, batch=batch["id"], idents=[ident])
+                sess.remember(batch["id"], op)
+            self.st.audit(op + "-plan", session=sess.id, user=sess.user, batch=batch["id"], idents=[ident])
             return self.send_json(200, {"batch": batch, "original": pick(r, "original"), "state": pick(r, "state")})
         m = BATCH_PATH.match(path)
         if m:
@@ -718,7 +720,7 @@ class Server(ThreadingHTTPServer):
     allow_reuse_address = True
 
 
-MUTATING_FIXED = ("/api/plan", "/api/rollback", "/api/doctor")
+MUTATING_FIXED = ("/api/plan", "/api/rollback", "/api/restore-source", "/api/failback", "/api/doctor")
 
 
 class _Mutating:

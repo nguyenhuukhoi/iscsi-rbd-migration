@@ -1073,6 +1073,7 @@
     if (S.planning || !batch || (batch.uiFingerprint && batch.uiFingerprint !== selectionFingerprint(batch.kind))) return;
     S.confirm = Object.assign({ back }, batch);
     if (batch.kind === 'rollback') return openRollbackDialog();
+    if (batch.kind === 'restore-source' || batch.kind === 'failback') return openRestoreDialog();
     renderConfirm();
     location.hash = '#confirm';
   }
@@ -1347,6 +1348,10 @@
       $('st-res-note').textContent = '';
     }
     show($('run-rollback-wrap'), (j.state === 'FAIL' || j.state === 'CANCELLED') && (j.kind === 'vm' ? !!j.t_stop : j.kind === 'vol'));
+    // 1.3.0: a VM migrate that cut over and still has its state dir can be rebuilt at the source, whatever its
+    // state: the case these two are for (the source VM was deleted) happens most often AFTER a migrate that went
+    // fine. The engine decides when the button is pressed; it refuses with its own sentence if the source is there.
+    show($('run-restore-wrap'), j.kind !== 'vol' && !String(j.ident).startsWith('vol-') && liveIdents().has(j.ident));
     const sourceDown = sourceStillDown(j);
     show($('run-failure'), sourceDown);
     $('run-failure').textContent = sourceDown ? 'Nguồn vẫn tắt từ ' + hms(j.t_stop) + ' — cần Rollback hoặc xử lý trước khi bật nguồn. Xem log để xác định bước lỗi.' : '';
@@ -1523,6 +1528,14 @@
     const j = currentJob();
     if (j) startRollback(j.kind === 'vol' ? 'vol-' + j.ident : j.ident, $('run-rollback'));
   });
+  $('run-restore-source').addEventListener('click', () => {
+    const j = currentJob();
+    if (j) startRestore('restore-source', j.ident, $('run-restore-source'));
+  });
+  $('run-failback').addEventListener('click', () => {
+    const j = currentJob();
+    if (j) startRestore('failback', j.ident, $('run-failback'));
+  });
 
   // --- Lịch sử (13.3, 14.5) ----------------------------------------------------------------------------------------
   async function refreshHistory() {
@@ -1580,7 +1593,12 @@
         el('td', { class: 'nowrap', text: (proj.src || '?') + ' → ' + (proj.dst || '?') }),
         el('td', null, el('span', { class: pillFor(j.state), text: res })), el('td', { text: down }),
         el('td', {text: j.phase_detail?.name || j.phase || ((S.cli?.live || []).find(e => e.ident === sid)?.phase) || '—'}),
-        el('td', { title: j.session ? 'phiên ' + j.session : null, text: j.operator || 'không ghi nhận' }), el('td', null, toggle)));
+        el('td', { title: j.session ? 'phiên ' + j.session : null, text: j.operator || 'không ghi nhận' }),
+        // 1.3.0: once a job of this UI owns the ident its live-state row disappears above, so the two rebuild
+        // buttons live here as well; otherwise they would be out of reach after the first run on that state.
+        el('td', null, toggle, ...(sid && live.has(sid) && !String(sid).startsWith('vol-') ? [
+          el('button', { type: 'button', class: 'btn small', text: 'Dựng lại nguồn…', on: { click: (ev) => startRestore('restore-source', sid, ev.currentTarget) } }),
+          el('button', { type: 'button', class: 'btn small', text: 'Failback…', on: { click: (ev) => startRestore('failback', sid, ev.currentTarget) } })] : []))));
       if (open) body.appendChild(el('tr', null, el('td', { colSpan: 9 }, histDetail(j, sid, live))));
     }
     for (const e of (S.cli && S.cli.live) || []) {
@@ -1595,7 +1613,9 @@
         el('td', { class: 'mono', text: o ? shortCmd(o.command) : 'không ghi nhận' }), el('td', { text: '—' }),
         el('td', null, el('span', { class: 'pill skip', text: migrationState(e) })), el('td', { text: e.t_stop ? 't-stop ' + fmtTime(e.t_stop) : '—' }),
         el('td', {text:e.phase || '—'}), el('td', { text: o ? '' : 'không ghi nhận' }),
-        el('td', null, el('button', { type: 'button', class: 'btn danger small', text: 'Rollback…', on: { click: (ev) => startRollback(e.ident, ev.currentTarget) } }))));
+        el('td', null, el('button', { type: 'button', class: 'btn danger small', text: 'Rollback…', on: { click: (ev) => startRollback(e.ident, ev.currentTarget) } }),
+          e.kind === 'vol' ? null : el('button', { type: 'button', class: 'btn small', text: 'Dựng lại nguồn…', on: { click: (ev) => startRestore('restore-source', e.ident, ev.currentTarget) } }),
+          e.kind === 'vol' ? null : el('button', { type: 'button', class: 'btn small', text: 'Failback…', on: { click: (ev) => startRestore('failback', e.ident, ev.currentTarget) } }))));
     }
   }
   function histDetail(j, sid, live) {
@@ -1941,14 +1961,93 @@
     S.tick=setInterval(rollbackRunState,1000);
     rollbackRunState();
   }
+  // --- Dựng lại nguồn / Failback (DESIGN-RESTORE-SOURCE.md) ----------------------------------------------------------
+  function restoreLabel(b) {
+    return (b.kind === 'restore-source' ? 'Dựng lại nguồn ' : b.kind === 'failback' ? 'Failback ' : 'Rollback ') + b.names[0];
+  }
+  function volLine(v) {
+    return v.id + (v.name ? ' (' + v.name + ')' : '') + (v.size != null ? ' · ' + v.size + ' GB' : '');
+  }
+  function openRestoreDialog() {
+    const b = S.confirm, o = b.original || {}, vols = o.volumes || {};
+    const present = vols.present || [], missing = vols.missing || [];
+    const isFb = b.kind === 'failback';
+    const content = el('div');
+    const ids = el('details', null, el('summary', { text: 'Volume và port của VM này' }));
+    ids.append(el('p', null, el('strong', { text: 'còn ở nguồn, gắn nguyên trạng (KHÔNG ghi gì): ' }),
+      el('code', { text: present.map(volLine).join(', ') || '—' })));
+    if (isFb) ids.append(el('p', null, el('strong', { text: 'đã mất, tạo lại và copy từ đích: ' }),
+      el('code', { text: missing.map(volLine).join(', ') || '—' })));
+    ids.append(el('p', null, el('strong', { text: 'port gắn lại, đúng thứ tự NIC cũ: ' }),
+      el('code', { text: (o.ports || []).join(', ') || '—' })),
+      el('p', { class: 'hint', text: 'thứ tự NIC đọc từ: ' + (o.nic_order || 'không ghi nhận (state của bản cũ)') }));
+    const already = o.already_copied || [];
+    if (already.length) ids.append(el('p', null, el('strong', { text: 'đã copy xong ở lần chạy trước, dùng lại: ' }),
+      el('code', { text: already.map((x) => x.source + ' → ' + x.new).join(', ') })));
+    const typed = el('input', { type: 'text', 'aria-label': 'Tên hoặc ID đầy đủ để xác nhận', autocomplete: 'off' });
+    const ack = el('input', { type: 'checkbox' });
+    const expiry = el('p', { class: 'hint', role: 'status' });
+    S.rollbackFields = { typed, ack, expiry };
+    content.append(
+      el('p', { text: 'VM nguồn ' + b.names[0] + ' (' + (o.source_id || '?') + ') không còn: dựng lại từ state của migrate.' }),
+      el('p', { text: 'Cutover: ' + fmtTime(o.t_stop) + ' · tuổi: ' + (o.age_seconds == null ? 'không ghi nhận' : dur(Math.floor(o.age_seconds))) }),
+      ids,
+      isFb ? el('p', { text: 'Server đích: ' + (o.dst_server_id ? short(o.dst_server_id) + ' · ' + (o.dst_server_status || 'không ghi nhận') : 'không ghi nhận') + ' — phải SHUTOFF thì copy mới toàn vẹn.' })
+           : el('p', { class: 'ok', text: 'Đích KHÔNG bị đọc hay đụng tới.' }),
+      o.mixed_moments ? el('p', { class: 'red', text: 'Cảnh báo: VM dựng lại sẽ có đĩa từ hai thời điểm khác nhau (volume còn = lúc migrate, volume tạo lại = dữ liệu đích hiện tại).' }) : null,
+      el('label', { class: 'warning-ack' }, ack, el('span', { text: isFb
+        ? 'Tôi hiểu volume tạo lại lấy dữ liệu từ ĐÍCH, còn volume cũ giữ nguyên dữ liệu lúc migrate.'
+        : 'Tôi hiểu dữ liệu volume là của lúc ' + fmtTime(o.t_stop) + '; những gì VM đích ghi sau đó KHÔNG có trong đó.' })),
+      el('label', { class: 'lbl' }, 'Gõ tên ' + b.names[0] + ' hoặc ID đầy đủ ' + (b.rule.ids || b.rule.alt || []).join(', '), typed),
+      expiry);
+    dialog(restoreLabel(b), content, async () => {
+      if (!rollbackMatches(b)) return false;
+      const r = await api('POST', '/api/batches/' + b.id + '/run',
+        { typed: typed.value, confirm_token: b.token, continue_on_error: false });
+      if (r.status !== 202) {
+        flash('Không chạy được: ' + err(r));
+        if (r.status === 409) { closeDialog(); return false; }
+        if (r.status === 423) refreshJobs();
+        return false;
+      }
+      S.watch = (r.data.jobs || [])[0] || null; S.watchPinned = false;
+      closeDialog();
+      location.hash = '#running';
+      return false;
+    }, restoreLabel(b));
+    S.rollbackDialog = true;
+    $('action-dialog').classList.add('rollback-dialog');
+    typed.addEventListener('input', rollbackRunState);
+    ack.addEventListener('change', rollbackRunState);
+    clearInterval(S.tick);
+    S.tick = setInterval(rollbackRunState, 1000);
+    rollbackRunState();
+  }
+  async function startRestore(op, ident, btn) {
+    if (S.rbBusy) return;
+    S.rbBusy = true;
+    try {
+      S.dialogOpener = btn;
+      await busy(btn, 'Đang chuẩn bị…', async () => {
+        const r = await api('POST', '/api/' + op, { ident });
+        if (r.status !== 200) return flash((op === 'failback' ? 'Failback: ' : 'Dựng lại nguồn: ') + err(r));
+        flash('');
+        openConfirm(Object.assign({ kind: op, rows: [], original: r.data.original, at: Date.now() }, r.data.batch),
+          S.screen || 'history');
+      });
+    } finally {
+      S.rbBusy = false;
+      S.dialogOpener = null;
+    }
+  }
   function rollbackMatches(b) {
     return S.confirm === b && !S.active && b.expires_in > (Date.now()-b.at)/1000 && S.rollbackFields.ack.checked && confirmationMatches(b,S.rollbackFields.typed.value);
   }
   function rollbackRunState() {
     if (!S.rollbackDialog || !S.confirm) return;
     const b=S.confirm, left=b.expires_in-(Date.now()-b.at)/1000;
-    S.rollbackFields.expiry.textContent=left>0 ? 'Xác nhận hết hạn sau ' + mmss(left) : 'Hết hạn: đóng và chuẩn bị Rollback lại.';
-    lock($('dialog-accept'),!rollbackMatches(b),'Rollback ' + b.names[0]);
+    S.rollbackFields.expiry.textContent=left>0 ? 'Xác nhận hết hạn sau ' + mmss(left) : (b.kind === 'rollback' ? 'Hết hạn: đóng và chuẩn bị Rollback lại.' : 'Hết hạn: đóng và chuẩn bị lại.');
+    lock($('dialog-accept'),!rollbackMatches(b),restoreLabel(b));
   }
   function dialog(title, content, accept, label = 'Tiếp tục') {
     $('action-dialog').classList.remove('rollback-dialog');

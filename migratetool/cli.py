@@ -240,6 +240,7 @@ def build_parser():
     rs.add_argument("target", help="the VM name or ID the migrate ran with")
     rs.add_argument("--yes", action="store_true", help="no prompt (required when stdin is not a terminal)")
     rs.add_argument("--dry-run", action="store_true", help="print what it would build, change nothing")
+    rs.add_argument("--json", action="store_true", help="with --dry-run: " + JSON_HELP)
     rs.add_argument("--flavor", metavar="NAME", help="build on this flavor instead of the one the VM had (for a "
                                                      "flavor that has been retired since)")
     fb = sub.add_parser("failback", help="build the source VM again when its volumes are gone too, copying them "
@@ -252,6 +253,7 @@ def build_parser():
     fb.add_argument("target", help="the VM name or ID the migrate ran with")
     fb.add_argument("--yes", action="store_true", help="no prompt (required when stdin is not a terminal)")
     fb.add_argument("--dry-run", action="store_true", help="print what it would copy and build, change nothing")
+    fb.add_argument("--json", action="store_true", help="with --dry-run: " + JSON_HELP)
     fb.add_argument("--flavor", metavar="NAME", help="build on this flavor instead of the one the VM had")
     fb.add_argument("--volume-type", metavar="TYPE", help="create the new source volumes with this volume type")
     fb.add_argument("--verify", metavar="MODE", choices=("readback", "full", "none"),
@@ -411,8 +413,8 @@ def _main(argv):
         return run_rollback(targets[0], yes="--yes" in flags, dry_run="--dry-run" in flags, as_json="--json" in flags,
                             ask=True)
     if cmd == "restore-source":
-        usage = "restore-source takes <target> [--yes] [--dry-run] [--flavor <name>]"
-        targets, flavor, yes, dry_run, i = [], "", False, False, 0
+        usage = "restore-source takes <target> [--yes] [--dry-run [--json]] [--flavor <name>]"
+        targets, flavor, yes, dry_run, as_json, i = [], "", False, False, False, 0
         while i < len(rest):
             a = rest[i]
             if a == "--flavor":
@@ -424,6 +426,8 @@ def _main(argv):
                 yes = True
             elif a == "--dry-run":
                 dry_run = True
+            elif a == "--json":
+                as_json = True
             elif a.startswith("-"):
                 raise Die("unknown option %s: %s" % (a, usage))
             else:
@@ -431,11 +435,14 @@ def _main(argv):
             i += 1
         if len(targets) != 1:
             raise Die("%s (got %d targets)" % (usage, len(targets)))
-        return run_restore_source(targets[0], yes=yes, dry_run=dry_run, flavor=flavor, ask=True)
+        if as_json and not dry_run:
+            raise Die("--json goes with --dry-run")
+        return run_restore_source(targets[0], yes=yes, dry_run=dry_run, flavor=flavor, ask=True, as_json=as_json)
     if cmd == "failback":
-        usage = ("failback takes <target> [--yes] [--dry-run] [--flavor <name>] [--volume-type <type>] "
+        usage = ("failback takes <target> [--yes] [--dry-run [--json]] [--flavor <name>] [--volume-type <type>] "
                  "[--verify readback|full|none]")
         targets, vals, yes, dry_run, i = [], {"--flavor": "", "--volume-type": "", "--verify": ""}, False, False, 0
+        as_json = False
         while i < len(rest):
             a = rest[i]
             if a in vals:
@@ -447,6 +454,8 @@ def _main(argv):
                 yes = True
             elif a == "--dry-run":
                 dry_run = True
+            elif a == "--json":
+                as_json = True
             elif a.startswith("-"):
                 raise Die("unknown option %s: %s" % (a, usage))
             else:
@@ -454,10 +463,13 @@ def _main(argv):
             i += 1
         if len(targets) != 1:
             raise Die("%s (got %d targets)" % (usage, len(targets)))
+        if as_json and not dry_run:
+            raise Die("--json goes with --dry-run")
         if vals["--verify"] and vals["--verify"] not in ("readback", "full", "none"):
             raise Die("--verify takes readback, full or none")
         return run_failback(targets[0], yes=yes, dry_run=dry_run, flavor=vals["--flavor"],
-                            volume_type=vals["--volume-type"], verify=vals["--verify"], ask=True)
+                            volume_type=vals["--volume-type"], verify=vals["--verify"], ask=True,
+                            as_json=as_json)
     if cmd == "prune":
         from .prune import run_prune
         return run_prune(rest)
@@ -546,7 +558,12 @@ def run_volume(target, args):
     return 0
 
 
-def run_restore_source(target, yes=True, dry_run=False, flavor="", ask=False):
+def _vol_rows(vols):
+    """The volumes of a restore-source/failback summary, as the UI reads them (--dry-run --json)."""
+    return [{"id": jqs(v.get("id")), "name": jqs(v.get("name")) or None, "size": v.get("size")} for v in vols]
+
+
+def run_restore_source(target, yes=True, dry_run=False, flavor="", ask=False, as_json=False):
     """migrate restore-source <target>: build the source VM again, from the state and the source volumes that are
     still there (DESIGN-RESTORE-SOURCE.md, case A).
 
@@ -556,6 +573,10 @@ def run_restore_source(target, yes=True, dry_run=False, flavor="", ask=False):
     from .restore import (build_server, check_name_free, classify_volumes, finish, refuse_busy, restore_ports,
                           source_gone)
     from .rollback import recorded_source_id, _age
+    # --dry-run --json: every log line of the checks below belongs on stderr, so the whole of stdout stays the one
+    # JSON object the UI parses. The redirection is closed just before it is written (emit uses the real stdout).
+    _stack = contextlib.ExitStack()
+    _real = _stack.enter_context(jsonout.stdout_to_stderr()) if (dry_run and as_json) else sys.stdout
     cfg = config.load()
     st = StateDir(target)
     if not os.path.exists(os.path.join(st.path, "server.json")):
@@ -595,6 +616,17 @@ def run_restore_source(target, yes=True, dry_run=False, flavor="", ask=False):
 
     stop = st.read("t-stop").strip()
     age = _age(int(time.time()) - int(stop)) if stop.isdigit() else "unknown"
+    if dry_run and as_json:
+        d = {"command": "restore-source", "ident": target, "name": vmname, "source_id": sid,
+             "source_status": status, "t_stop": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(stop))) if stop.isdigit() else None,
+             "age_seconds": (int(time.time()) - int(stop)) if stop.isdigit() else None,
+             "volumes": {"present": _vol_rows(present), "missing": [], "busy": []},
+             "ports": [jqs(p.get("ID")) for p in st.json("port-ids.json")],
+             "nic_order": st.read("nic-order").strip() or None, "destination_touched": False,
+             "projects": {"src": cfg.SRC_PROJECT or None, "dst": cfg.DST_PROJECT or None, "origin": origin}}
+        jsonout.emit_json(d, stream=_real, cfg=cfg)
+        _stack.close()
+        return 0
     print("restore-source %s" % target, file=sys.stderr)
     print("  source VM %s (%s) is gone; it is built again from this state" % (vmname, sid), file=sys.stderr)
     print("  volumes attached as they are: %s" % " ".join(jqs(v.get("id")) for v in present), file=sys.stderr)
@@ -623,7 +655,7 @@ def run_restore_source(target, yes=True, dry_run=False, flavor="", ask=False):
     return 0
 
 
-def run_failback(target, yes=True, dry_run=False, flavor="", volume_type="", verify="", ask=False):
+def run_failback(target, yes=True, dry_run=False, flavor="", volume_type="", verify="", ask=False, as_json=False):
     """migrate failback <target>: build the source VM again when its volumes are gone too, filling new source
     volumes from the destination (DESIGN-RESTORE-SOURCE.md, case B).
 
@@ -633,6 +665,10 @@ def run_failback(target, yes=True, dry_run=False, flavor="", volume_type="", ver
     from .restore import (build_server, check_name_free, classify_volumes, copy_back, create_source_volume,
                           finish, refuse_busy, restore_ports, source_gone)
     from .rollback import object_status, recorded_source_id
+    # --dry-run --json: every log line of the checks below belongs on stderr, so the whole of stdout stays the one
+    # JSON object the UI parses. The redirection is closed just before it is written (emit uses the real stdout).
+    _stack = contextlib.ExitStack()
+    _real = _stack.enter_context(jsonout.stdout_to_stderr()) if (dry_run and as_json) else sys.stdout
     cfg = config.load()
     st = StateDir(target)
     if not os.path.exists(os.path.join(st.path, "server.json")):
@@ -666,6 +702,7 @@ def run_failback(target, yes=True, dry_run=False, flavor="", volume_type="", ver
                   "write over volumes it did not create. Use 'migrate restore-source %s'" % (vmname, target))
     # The destination must be still, or the copy reads a volume while it is being written to.
     dsid = st.read("dst-server-id").strip()
+    dstatus = None
     if dsid:
         dstatus, why = object_status(r.dst, "server", dsid)
         if dstatus is None:
@@ -673,6 +710,22 @@ def run_failback(target, yes=True, dry_run=False, flavor="", volume_type="", ver
         if dstatus not in ("SHUTOFF", "GONE"):
             raise Die("the destination VM %s is %s: stop it first ('openstack server stop %s'). Copying a volume "
                       "that is being written to gives a torn copy; nothing was done" % (dsid, dstatus, dsid))
+    if dry_run and as_json:
+        stop = st.read("t-stop").strip()
+        done = dict(line.split(None, 1) for line in st.read("failback-map").splitlines() if len(line.split()) == 2)
+        d = {"command": "failback", "ident": target, "name": vmname, "source_id": sid, "source_status": status,
+             "dst_server_id": dsid or None, "dst_server_status": dstatus,
+             "t_stop": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(int(stop))) if stop.isdigit() else None,
+             "age_seconds": (int(time.time()) - int(stop)) if stop.isdigit() else None,
+             "volumes": {"present": _vol_rows(present), "missing": _vol_rows(missing), "busy": []},
+             "already_copied": [{"source": k, "new": v} for k, v in done.items()],
+             "mixed_moments": bool(present and missing),
+             "ports": [jqs(p.get("ID")) for p in st.json("port-ids.json")],
+             "nic_order": st.read("nic-order").strip() or None,
+             "projects": {"src": cfg.SRC_PROJECT or None, "dst": cfg.DST_PROJECT or None, "origin": origin}}
+        jsonout.emit_json(d, stream=_real, cfg=cfg)
+        _stack.close()
+        return 0
     print("failback %s" % target, file=sys.stderr)
     print("  source VM %s (%s) is gone and is built again from this state" % (vmname, sid), file=sys.stderr)
     for v in missing:

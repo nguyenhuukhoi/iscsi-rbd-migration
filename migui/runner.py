@@ -59,7 +59,7 @@ from .common import (JOB_ID_RE, MAX_LINE, NAME_RE, USER_RE, Audit, Reject, check
 
 SESSION_RE = re.compile(r"^[0-9a-f]{16}\Z")
 LOGS_RE = re.compile(r"logs in (/\S+?);")
-RUN_VERBS = ("migrate", "volume", "rollback", "migrate-volume")
+RUN_VERBS = ("migrate", "volume", "rollback", "migrate-volume", "restore-source", "failback")
 TIMEOUTS = {"doctor": 300, "inventory": 600, "list": 600, "plan": 900, "status": 120}
 MEM_LOG_MAX = 8 << 20    # bytes of one job's log kept in memory for the stream
 FILE_LOG_MAX = 50 << 20  # T15: the runner's copy of a job log; the batch log keeps everything
@@ -205,9 +205,10 @@ def job_filter(msg):
     q = q.strip().lower()[:128]
     states = msg.get("state") if isinstance(msg.get("state"), str) else ""
     states = {s for s in states.split(",") if s}
-    kind = msg.get("kind") if msg.get("kind") in ("vm", "vol", "rollback") else None
-    if msg.get("kind") not in (None, "", "vm", "vol", "rollback"):
-        raise Reject(400, "kind: vm, vol or rollback")
+    kinds = ("vm", "vol", "rollback", "restore-source", "failback")
+    kind = msg.get("kind") if msg.get("kind") in kinds else None
+    if msg.get("kind") not in (None, "") and msg.get("kind") not in kinds:
+        raise Reject(400, "kind: " + ", ".join(kinds))
     lo, hi = msg.get("from") or "", msg.get("to") or ""
     for v in (lo, hi):
         if v and (not isinstance(v, str) or not DATE_RE.match(v)):
@@ -882,6 +883,56 @@ class Runner:
             raise Reject(400, "session: 16 hex characters")
         return s
 
+    def op_restore_source(self, msg, send):
+        return self.op_restore(msg, send, "restore-source")
+
+    def op_failback(self, msg, send):
+        return self.op_restore(msg, send, "failback")
+
+    def op_restore(self, msg, send, verb):
+        """1.3.0: prepare a batch of one 'migrate restore-source|failback <ident> --yes' (DESIGN-RESTORE-SOURCE.md).
+
+        Where a rollback undoes a migration whose source VM is still there, these two rebuild a source VM that was
+        deleted: restore-source attaches the source volumes that are still there (writes nothing to them), failback
+        also creates the volumes that are gone and fills them from the destination. The engine's own checks (R1-R6,
+        T-WRITE) decide: this asks it with '--dry-run --json' and hands its refusal straight on, so the UI never
+        offers a run the engine would stop."""
+        if msg.get("batch") is not None:
+            return self.op_run(msg, send, verb)
+        session = self.session_of(msg)
+        operator = msg["user"]
+        ident = check_ident(msg.get("ident"))
+        rc, data, tail = self.cli_json(["status", "--json"], TIMEOUTS["status"])
+        entry = next((e for e in (data or {}).get("live") or [] if isinstance(e, dict) and e.get("ident") == ident),
+                     None)
+        if entry is None:
+            raise Reject(409, "%s has no live state directory (migrate status): there is nothing to rebuild from"
+                         % ident)
+        if entry.get("kind") == "vol":
+            raise Reject(409, "%s is a volume migration: %s rebuilds a VM, and a volume has none" % (ident, verb))
+        rc, facts, tail = self.cli_json([verb, ident, "--dry-run", "--json"], TIMEOUTS["status"])
+        if rc != 0 or not isinstance(facts, dict):
+            # The engine refused (the source VM still exists, a volume is in use, the name is taken, the destination
+            # is still running...). Its own sentence is the most useful thing the operator can read.
+            why = next((l for l in reversed(tail) if l.strip()), "")
+            raise Reject(409, "%s %s: %s" % (verb, ident, why or "the engine refused it (rc %d)" % rc))
+        opts = entry.get("options") if isinstance(entry.get("options"), dict) else None
+        name = self.state_name(entry.get("dir")) or facts.get("name") or ident
+        args = [verb, ident, "--yes"]
+        job = Job(id=secrets.token_hex(8), kind=verb, ident=ident, name=name, argv=["migrate"] + args,
+                  exec_argv=list(self.cfg.migrate) + args, effective=(opts or {}).get("effective"),
+                  conf=(opts or {}).get("conf"), session=session, operator=operator, request_options=None,
+                  state="PLANNED", t_plan=utc(), state_dir=entry.get("dir"), original=facts,
+                  runner_version=__version__)
+        rule = confirm_rule(verb, [name], True, [ident])
+        if name != ident:
+            rule["alt"] = [ident]
+        b = self.new_batch(session, verb, [job], rule, operator, conf=(opts or {}).get("conf"),
+                           conf_digest=self.conf_digest())
+        send({"batch": b.summary(with_token=True), "original": facts, "state": entry})
+        self.audit("plan", session=session, batch=b.id, idents=[ident], argv=[job.argv], operator=operator)
+        return 0
+
     def op_rollback(self, msg, send):
         if msg.get("batch") is not None:
             return self.op_run(msg, send, "rollback")
@@ -1339,7 +1390,8 @@ class Runner:
             return
 
 
-OPS = ("doctor", "inventory", "list", "plan", "migrate", "volume", "rollback", "cancel", "status")
+OPS = ("doctor", "inventory", "list", "plan", "migrate", "volume", "rollback", "restore-source", "failback",
+       "cancel", "status")
 
 
 class Handler(socketserver.StreamRequestHandler):
@@ -1383,7 +1435,7 @@ class Handler(socketserver.StreamRequestHandler):
             if not isinstance(user, str) or not USER_RE.match(user):
                 # 16.3: every message names the account logged in on the web; the runner records it as operator
                 raise Reject(400, "user: missing or not a valid user name")
-            rc = getattr(runner, "op_" + op)(msg, send)
+            rc = getattr(runner, "op_" + op.replace("-", "_"))(msg, send)
             send({"end": rc})
         except Reject as e:
             if e.status == 400:

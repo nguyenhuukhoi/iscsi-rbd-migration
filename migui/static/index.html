@@ -223,7 +223,10 @@
 <section id="screen-running" class="hidden">
   <div id="run-empty" class="card"><h2>Không có job nào đang chạy</h2><p class="hint">Plan ở màn Instance hoặc Volume rồi xác nhận; job đã xong xem ở Lịch sử.</p></div>
   <div id="run-pin-note" class="msg info hidden" role="status"><span id="run-pin-text"></span> <button type="button" id="run-pin-back" class="btn small">Xem job đang chạy</button></div>
-  <div id="run-rollback-wrap" class="hidden"><button type="button" id="run-rollback" class="btn danger">Rollback…</button></div><div id="run-panel" class="row hidden">
+  <div id="run-rollback-wrap" class="hidden"><button type="button" id="run-rollback" class="btn danger">Rollback…</button></div>
+  <div id="run-restore-wrap" class="hidden"><button type="button" id="run-restore-source" class="btn">Dựng lại nguồn…</button>
+    <button type="button" id="run-failback" class="btn">Failback…</button>
+    <span class="hint">nguồn đã bị xóa: dựng lại VM nguồn từ state (volume còn) hoặc copy ngược từ đích (volume mất)</span></div><div id="run-panel" class="row hidden">
     <div class="card grow3">
       <div class="bar"><h2 id="run-title"></h2><span id="run-connection" class="pill skip push" role="status">Đang kết nối…</span></div><div id="run-failure" class="msg err hidden"></div>
       <div class="hint" id="run-sub"></div>
@@ -278,7 +281,7 @@
       <span class="hint push">audit: /var/log/migui/audit.jsonl (append-only)</span>
       <button type="button" id="hist-refresh" class="btn small">Làm mới</button>
     </div>
-    <form id="hist-filter-form" class="history-filters"><label>Tìm VM, ID, operator<input id="hist-search" type="search" placeholder="Tìm lịch sử…"></label><label>Trạng thái<select id="hist-state"><option value="">Tất cả</option><option>OK</option><option>FAIL</option><option>RUNNING</option><option>CANCELLED</option><option>LOST</option><option>SKIPPED</option></select></label><label>Loại<select id="hist-kind"><option value="">Tất cả</option><option value="vm">Instance</option><option value="vol">Volume</option><option value="rollback">Rollback</option></select></label><label>Từ ngày<input id="hist-from" type="date"></label><label>Đến ngày<input id="hist-to" type="date"></label><button type="submit" class="btn" id="hist-apply">Áp dụng</button><a id="hist-csv" class="btn" href="/api/jobs.csv">Xuất CSV</a></form><div class="scroll"><table>
+    <form id="hist-filter-form" class="history-filters"><label>Tìm VM, ID, operator<input id="hist-search" type="search" placeholder="Tìm lịch sử…"></label><label>Trạng thái<select id="hist-state"><option value="">Tất cả</option><option>OK</option><option>FAIL</option><option>RUNNING</option><option>CANCELLED</option><option>LOST</option><option>SKIPPED</option></select></label><label>Loại<select id="hist-kind"><option value="">Tất cả</option><option value="vm">Instance</option><option value="vol">Volume</option><option value="rollback">Rollback</option><option value="restore-source">Dựng lại nguồn</option><option value="failback">Failback</option></select></label><label>Từ ngày<input id="hist-from" type="date"></label><label>Đến ngày<input id="hist-to" type="date"></label><button type="submit" class="btn" id="hist-apply">Áp dụng</button><a id="hist-csv" class="btn" href="/api/jobs.csv">Xuất CSV</a></form><div class="scroll"><table>
       <thead><tr><th>Thời gian</th><th>VM</th><th>Lệnh</th><th>Project</th><th>Kết quả</th><th>Downtime</th><th>Giai đoạn</th><th>Người vận hành</th><th></th></tr></thead>
       <tbody id="hist-rows"></tbody>
     </table></div>

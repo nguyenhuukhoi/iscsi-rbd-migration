@@ -1,6 +1,7 @@
 # Thiết kế: dựng lại VM nguồn sau khi nguồn bị xóa (A, B) + sửa thứ tự NIC
 
-Trạng thái: **đã code và test trên lab**, xem [TEST-REPORT-RESTORE-SOURCE.md](TEST-REPORT-RESTORE-SOURCE.md). Nhánh `feature/restore-source`. Nền: 1.2.4.
+Trạng thái: **đã code, có Web UI, test trên lab** (CLI + 14 case bấm nút trên UI thật), xem
+[TEST-REPORT-RESTORE-SOURCE.md](TEST-REPORT-RESTORE-SOURCE.md). Nhánh `feature/restore-source`. Nền: 1.2.4.
 
 Tài liệu này mô tả hai lệnh mới (`restore-source`, `failback`) và một sửa lỗi trong đường
 `migrate` đang có (thứ tự NIC). Quy ước ký hiệu bất biến theo [DESIGN.md](DESIGN.md).
@@ -204,9 +205,21 @@ lệnh mới đọc thiếu file đó thì coi như `fallback` và cảnh báo.
 ## 6. Phạm vi không làm ở bản này
 
 - Ca C (ghi đè nguồn còn sống).
-- Web UI: runner chỉ nhận 9 message trong allowlist; thêm lệnh là phải sửa cả `migui/runner.py`,
-  `common.py` và màn hình. Để sang bản sau, CLI trước.
 - Không tự động xóa đích sau khi dựng lại nguồn.
+
+## 6b. Web UI (làm trong bản này)
+
+Ban đầu định để sang bản sau, nhưng user chốt làm luôn. Cách ghép vào migui:
+
+| Lớp | Thay đổi |
+|---|---|
+| CLI | `--dry-run --json` cho cả hai lệnh, cùng khuôn với `rollback --dry-run --json`. Khi `--json`, stdout **chỉ** chứa đối tượng JSON: mọi dòng log của các bước kiểm tra bị chuyển sang stderr (`jsonout.stdout_to_stderr()` ôm cả thân hàm). |
+| `migui/runner.py` | `RUN_VERBS` và `OPS` thêm hai tên; một hàm `op_restore(msg, send, verb)` dùng chung, hai op mỏng gọi vào. Hỏi engine bằng `--dry-run --json` và **chuyển nguyên câu từ chối của engine** lên UI, nên UI không bao giờ mời chạy thứ engine sẽ chặn. Dispatch `op_` + tên phải `replace("-", "_")`. |
+| `migui/web.py` | `/api/restore-source` và `/api/failback` dùng chung nhánh với `/api/rollback`; thêm vào `MUTATING_FIXED` (mỗi lần gọi ghi một dòng audit) và `RUN_OPS`. Không cổng Doctor, giống rollback. |
+| `migui/static/` | Hộp thoại `openRestoreDialog()` theo khuôn hộp thoại rollback: hai bước (tick chấp nhận + gõ đúng tên), hết hạn theo token. Nút ở hàng lịch sử của state chạy ngoài UI và ở màn hình job. |
+
+Quy ước dữ liệu: `t_stop` trả về dạng ISO-8601 UTC **giống rollback**, không phải epoch — lần đầu trả epoch
+thì UI vẽ ra ngày sai một tháng (xem test report, lỗi UI-1).
 
 ## 7. Kế hoạch test
 
