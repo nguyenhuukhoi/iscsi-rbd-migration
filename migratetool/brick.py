@@ -5,7 +5,9 @@ manages ACLs and CHAP itself. Run as root with the source cloud's OS_* variables
 Started from brick_attach.py of the bash build; migrate runs it as a child process with the source openrc's
 environment, exactly as the bash build ran brick_attach.py.
 
-  python -m migratetool.brick attach <volume-id>   -> prints the local device path on stdout
+  python -m migratetool.brick attach <volume-id>   -> prints the local device path on stdout, read-only
+  python -m migratetool.brick attach-rw <volume-id> -> the same, writable: only 'migrate failback' uses it, and
+                                                      only for a volume it created itself in that run
   python -m migratetool.brick detach <volume-id>   -> logs out and deletes this host's attachment
   python -m migratetool.brick --check              -> prints "ok" when every module above imports ('migrate doctor')
   python -m migratetool.brick --check-auth         -> prints "ok <project id>" when a Keystone session with the
@@ -140,14 +142,20 @@ def _quiet(fn, *args, **kw):
         print("brick: cleanup step failed: %s" % e, file=sys.stderr)
 
 
-def attach(volume_id):
+def attach(volume_id, writable=False):
+    """writable=False, which is what every migration path uses: the volume is attached read-only and the local
+    kernel is told so too, so the transfer host cannot change source data even by accident.
+
+    writable=True is 'attach-rw', and only 'migrate failback' asks for it, for a volume it created itself in that
+    run (T-WRITE, checked in restore.py before this is called: this process cannot see the state directory).
+    There is no way to reach it from migrate, plan, volume or rollback."""
     props = brick.get_connector_properties(
         ROOT_HELPER, my_ip(), multipath=MULTIPATH, enforce_multipath=MULTIPATH
     )
     api = cinder()
     expected_bytes = api.volumes.get(volume_id).size * 1024**3
     # Read-only: the transfer host must never be able to change source data.
-    att = api.attachments.create(volume_id, props, mode="ro")
+    att = api.attachments.create(volume_id, props, mode="rw" if writable else "ro")
     conn = att["connection_info"]
     protocol = conn["driver_volume_type"]
     if protocol != "iscsi":
@@ -189,8 +197,9 @@ def attach(volume_id):
         json.dump(state, f)
         f.flush()
         os.fsync(f.fileno())
-    # tgtadm ignores the attachment's "ro" mode, so enforce read-only in the local kernel too.
-    subprocess.run(["blockdev", "--setro", path], check=True)
+    # tgtadm ignores the attachment's "ro" mode, so enforce read-only in the local kernel too. 'attach-rw' has to
+    # clear it instead: a device that came back from an earlier read-only attach can still carry the flag.
+    subprocess.run(["blockdev", "--setrw" if writable else "--setro", path], check=True)
     print(path)
 
 
@@ -230,14 +239,17 @@ def main():
     if sys.argv[1:] == ["--check-auth"]:
         check_auth()
         return
-    if len(sys.argv) != 3 or sys.argv[1] not in ("attach", "detach"):
+    if len(sys.argv) != 3 or sys.argv[1] not in ("attach", "attach-rw", "detach"):
         sys.exit(__doc__)
     # Already root: run os-brick privileged calls in-process instead of spawning privsep.
     priv_default.set_client_mode(False)
     os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
     lockutils.set_defaults(STATE_DIR)
     os_brick.setup(cfg.CONF)
-    {"attach": attach, "detach": detach}[sys.argv[1]](sys.argv[2])
+    if sys.argv[1] == "attach-rw":
+        attach(sys.argv[2], writable=True)
+    else:
+        {"attach": attach, "detach": detach}[sys.argv[1]](sys.argv[2])
 
 
 if __name__ == "__main__":

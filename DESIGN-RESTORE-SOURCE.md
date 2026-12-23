@@ -1,6 +1,6 @@
 # Thiết kế: dựng lại VM nguồn sau khi nguồn bị xóa (A, B) + sửa thứ tự NIC
 
-Trạng thái: **bản thiết kế, chưa code**. Nhánh `feature/restore-source`. Nền: 1.2.4.
+Trạng thái: **đã code và test trên lab**, xem [TEST-REPORT-RESTORE-SOURCE.md](TEST-REPORT-RESTORE-SOURCE.md). Nhánh `feature/restore-source`. Nền: 1.2.4.
 
 Tài liệu này mô tả hai lệnh mới (`restore-source`, `failback`) và một sửa lỗi trong đường
 `migrate` đang có (thứ tự NIC). Quy ước ký hiệu bất biến theo [DESIGN.md](DESIGN.md).
@@ -55,14 +55,19 @@ Hàm mới `nic_order(r, sid, port_ids)` trong `vmdef.py`, trả về danh sách
 1. Đọc `server show <sid> -f json -c addresses` → dict `network → [ip, ...]`, giữ nguyên thứ tự khóa.
 2. Dựng bảng tra `ip → port_id` từ `fixed_ips` của từng port trong `port-ids.json`.
 3. Duyệt `addresses` theo thứ tự: mỗi IP tra ra port, port nào chưa có thì nối vào kết quả.
-   - IP **không tra được** là floating IP (Nova trộn chung vào `addresses`) → bỏ qua, không phải lỗi.
+   - IP **không tra được về port nào của VM này** → bỏ qua, không phải lỗi. Lý do thường gặp nhất ở môi trường
+     có router là floating IP (Nova liệt kê chung vào `addresses`); lab VLAN thuần của ta không có FIP nào, nhưng
+     quy tắc vẫn là "không map được thì không xếp", chứ không đoán.
    - Port đã có trong kết quả (IPv4 + IPv6 cùng một port) → bỏ qua.
 4. Port nào trong `port-ids.json` mà không IP nào chạm tới (port không có fixed IP) → nối vào cuối
    kèm `WARN`.
 5. Nếu bước 1 thất bại hoặc `addresses` rỗng → dùng nguyên thứ tự `port list --server` như hôm nay,
    kèm `WARN` nêu rõ thứ tự NIC có thể đảo.
 
-`vmdef.export_definition()` sắp lại `port-ids.json` theo kết quả này **trước khi** dựng `ports.json`.
+`vmdef.export_definition()` sắp lại **cả `port-ids.json` lẫn `ports.json`** theo kết quả này, nhưng **sau khi**
+đã đọc xong mọi thứ: vòng lặp `port show` / `network show` / `subnet show` giữ nguyên trình tự gọi API như cũ,
+chỉ kết quả cuối mới được sắp lại. (Bản đầu pre-fetch `port show` lên trước và làm rớt 101 case parity vì đổi
+thứ tự lệnh gọi — xem test report mục 7.)
 Mọi chỗ khác không đổi vì giao ước "`ports.json[i]` khớp `port-ids.json[i]`" được giữ nguyên;
 `create_destination()` vốn đã gắn NIC theo đúng thứ tự `ports.json`.
 
@@ -139,6 +144,10 @@ vào state `failback-volumes` ngay sau khi tạo và trước khi mở thiết b
 Bất biến này giữ nguyên lời hứa cũ "`migrate` không bao giờ ghi đè volume nguồn có sẵn", đồng thời
 làm ca C **không thể xảy ra do nhầm lẫn**, chứ không chỉ là "chưa làm".
 
+Chốt chặn ở tầng dưới: `brick.attach()` vốn gắn volume **read-only hai lớp** (`attachments.create(mode="ro")` và
+`blockdev --setro`). `failback` phải dùng action riêng **`attach-rw`** mới ghi được. Không có đường nào từ
+`migrate`, `plan`, `volume` hay `rollback` gọi tới action đó.
+
 Thêm: volume mới tạo phải `available` và `attachments` rỗng ngay trước khi attach; kích thước phải
 đúng bằng `volumes.json` ghi; sau attach, kích thước thiết bị block phải khớp kích thước volume
 (brick đã kiểm sẵn), lệch thì bỏ và Die.
@@ -157,6 +166,9 @@ Thêm: volume mới tạo phải `available` và `attachments` rỗng ngay trư�
      `copyvol.py` hôm nay.
    - Verify theo `--verify` (mặc định `readback`), dùng lại logic so khớp của `copyvol.py`.
    - Detach.
+   - Sau khi tạo volume, chép **metadata** sang: cờ `bootable` và image property. Chúng không nằm trong byte đĩa
+     nên copy không mang theo, và thiếu `bootable` thì Nova từ chối volume gốc ("Block Device <id> is not
+     bootable"). Dùng lại `copy_volume_props()` với tham số `cloud=r.src`.
 4. Dựng VM: y hệt mục 3.2, nhưng dùng volume vừa tạo.
 5. Ghi `restored-source-id`, không retire state.
 
@@ -184,6 +196,7 @@ lấy mốc hiện tại của đích.
 | `restored-source-id` | `restore-source`, `failback` | ID VM nguồn vừa dựng |
 | `restored-ports` | cả hai | port ID theo thứ tự đã gắn |
 | `failback-volumes` | `failback` | ID volume nguồn do lệnh tự tạo (T-WRITE) |
+| `failback-map` | `failback` | `<volume nguồn cũ> <volume mới>`, ghi **sau khi** volume đó copy + verify xong; chạy lại dùng lại volume đã hoàn tất thay vì copy lần nữa |
 
 Không đổi định dạng file state nào đang có. State cũ (ghi bởi ≤ 1.2.4) không có `nic-order`; hai
 lệnh mới đọc thiếu file đó thì coi như `fallback` và cảnh báo.

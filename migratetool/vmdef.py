@@ -2,7 +2,45 @@
 import os
 
 from . import proc
-from .util import Die, jq_dump, jqs, lines, re_escape
+from .util import Die, jq_dump, jqs, lines, log, re_escape
+
+
+def nic_order(server, listed, shown):
+    """T-NIC: the port IDs of a server in the order its NICs sit on the guest, with the name of the source
+    that order came from and the ports no address reached.
+
+    'port list --server' answers in port-id order, which has nothing to do with NIC order: measured on the lab,
+    it was wrong in 3 of 4 controlled runs (checked against the PCI slot order of virsh dumpxml). The server's
+    own 'addresses' was right in all 4, two NICs on one network included, because Nova builds it from
+    instance_info_cache.network_info, an ordered list.
+
+    listed: the port IDs as 'port list --server' gave them. shown: {port id: 'port show' document}.
+    Returns (ordered ids, "addresses"|"fallback", ids no address reached). The fallback is the old order:
+    a VM with one NIC cannot be wrong either way, and ordering is never a reason to fail a migration."""
+    addresses = server.get("addresses")
+    if not isinstance(addresses, dict) or not addresses:
+        return list(listed), "fallback", []
+    by_ip = {}
+    for pid in listed:
+        for fixed in (shown.get(pid, {}).get("fixed_ips") or []):
+            ip = fixed.get("ip_address")
+            if isinstance(ip, str) and ip:
+                by_ip.setdefault(ip, pid)
+    ordered, seen = [], set()
+    for ips in addresses.values():
+        for ip in (ips if isinstance(ips, list) else []):
+            pid = by_ip.get(ip)
+            # An address of no port of this server says nothing about NIC order: a floating IP (Nova lists it
+            # under the same network), or an address added between the two reads. The second address of a port
+            # already placed (IPv4 and IPv6, or two fixed IPs) does not move it either.
+            if pid is not None and pid not in seen:
+                seen.add(pid)
+                ordered.append(pid)
+    if not ordered:
+        return list(listed), "fallback", []
+    # A port no address reached has no fixed IP at all: keep it, after the ones that could be ordered.
+    unplaced = [pid for pid in listed if pid not in seen]
+    return ordered + unplaced, "addresses", unplaced
 
 
 def export_definition(r, vm, st):
@@ -18,9 +56,12 @@ def export_definition(r, vm, st):
     st.write("attachments.json", r.src.out("server", "volume", "list", sid, "-f", "json"))
     st.write("port-ids.json", r.src.out("port", "list", "--server", sid, "-f", "json", "-c", "ID"))
 
+    listed = [p["ID"] for p in st.json("port-ids.json")]
+    shown = {}
     ports = []
-    for p in st.json("port-ids.json"):
-        pj = r.src.json("port", "show", p["ID"], "-f", "json")
+    for pid in listed:
+        pj = r.src.json("port", "show", pid, "-f", "json")
+        shown[pid] = pj
         fixed = pj.get("fixed_ips") or []
         first = fixed[0] if fixed else {}
         net = r.src.value("network", "show", jqs(pj.get("network_id")), "-f", "value", "-c", "name")
@@ -39,11 +80,26 @@ def export_definition(r, vm, st):
                 entry[key] = pj[key]
         # 7.2 (A3): a floating IP does not cross clouds. Recorded (only when there is one, as above) so that
         # the preflight warns and rollback can re-associate it. A listing that fails reads as none.
-        fips = lines(r.src.run("floating", "ip", "list", "--port", p["ID"], "-f", "value", "-c", "Floating IP Address",
+        fips = lines(r.src.run("floating", "ip", "list", "--port", pid, "-f", "value", "-c", "Floating IP Address",
                                stderr=proc.DEVNULL).stdout)
         if fips:
             entry["floating_ips"] = fips
         ports.append(entry)
+    # T-NIC: 'port list --server' answered in port-id order; the destination gets its NICs in the order
+    # create_destination walks ports.json, so both files are put in the order the guest had. Done here, after
+    # the reads above, so that the calls this makes and their order are exactly what they always were.
+    pids, order_source, unplaced = nic_order(st.json("server.json"), listed, shown)
+    st.write("nic-order", order_source + "\n")
+    if order_source == "fallback" and len(listed) > 1:
+        log("WARN the source VM reports no usable addresses: NIC order falls back to 'port list --server', which "
+            "may give the destination its NICs in another order (check with 'ip -o link' by MAC)")
+    for pid in unplaced:
+        log("WARN source port %s has no fixed IP: its NIC order cannot be read, it is attached last" % pid)
+    if pids != listed:
+        log("INFO NIC order: the ports are attached %s, as the source VM had them, not in the order "
+            "'port list --server' answered" % " ".join(p[:8] for p in pids))
+        ports = [ports[listed.index(pid)] for pid in pids]
+        st.write("port-ids.json", jq_dump([{"ID": pid} for pid in pids]))
     st.write("ports.json", jq_dump(ports))
 
     vols = [r.src.json("volume", "show", a["Volume ID"], "-f", "json") for a in st.json("attachments.json")]

@@ -87,10 +87,12 @@ def detach_source_ports(r, vm, st, sid):
         st.append("source-ports", pid)
 
 
-def _reserve_port(r, vm, st, port, i):
+def _reserve_port(r, vm, st, port, i, name=None):
     """Nova deletes ports it created itself. Re-create at once to hold the IP and MAC for rollback.
     Groups go by ID (an admin sees every project's "default"). This runs mid-cutover and the port's
-    job is holding the address, so a group that does not resolve is left out, not fatal."""
+    job is holding the address, so a group that does not resolve is left out, not fatal.
+    name: another name for the new port (restore.py builds a VM, not a reservation); the default is
+    the reserve name the cutover has always used."""
     net, ip, mac = jqs(port.get("network")), jqs(port.get("ip")), jqs(port.get("mac"))
     if not r.src._pid:
         tok = r.src.run("token", "issue", "-f", "value", "-c", "project_id", stderr=proc.DEVNULL)
@@ -113,7 +115,7 @@ def _reserve_port(r, vm, st, port, i):
     if not sg_args:
         sg_args = ["--no-security-group"]
     # P6: the port rollback reattaches carries what the original carried (same cloud, same MAC).
-    res = r.src.run("port", "create", "mig-reserve-%s-%d" % (vm, i), "--network", net, "--mac-address", mac,
+    res = r.src.run("port", "create", name or ("mig-reserve-%s-%d" % (vm, i)), "--network", net, "--mac-address", mac,
                     "--fixed-ip", "ip-address=" + ip, *sg_args, *fidelity_args(port), "-f", "value", "-c", "id")
     if res.rc != 0:
         raise Die("could not re-create a port holding %s %s on %s: that address is no longer reserved for rollback"

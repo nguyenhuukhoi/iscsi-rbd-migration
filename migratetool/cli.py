@@ -16,6 +16,7 @@ import os
 import signal
 import sys
 import threading
+import time
 
 from . import __version__, config, contract, jsonout, locking, progress, selector
 from .context import Run
@@ -26,7 +27,7 @@ from .preflight import load_flavor_map
 from .record import write_rollback_json
 from .rollback import rollback_vm, summary as rollback_summary, summary_lines as rollback_summary_lines
 from .state import StateDir
-from .util import Die, Exit, log, prog
+from .util import Die, Exit, jqs, log, prog
 from .vmcmd import cmd_migrate, cmd_plan
 from .volcmd import cmd_migrate_volume, volume_options_only
 
@@ -229,6 +230,32 @@ def build_parser():
     rb.add_argument("--dry-run", action="store_true", help="print the summary only, change nothing (with --json: one "
                                                            "JSON object)")
     rb.add_argument("--json", action="store_true", help="with --dry-run: " + JSON_HELP)
+    rs = sub.add_parser("restore-source", help="build the source VM again after the source itself was deleted",
+                        description="build the source VM again from this state and the source volumes that are "
+                                    "still there, after the source VM was deleted (which is why a rollback refuses "
+                                    "to run). Nothing at the destination is read or deleted, and no volume is "
+                                    "written to: the volumes come back holding what they held when migrate stopped "
+                                    "the source, not what the destination VM wrote since. Asks 'Type <name>' "
+                                    "unless --yes.")
+    rs.add_argument("target", help="the VM name or ID the migrate ran with")
+    rs.add_argument("--yes", action="store_true", help="no prompt (required when stdin is not a terminal)")
+    rs.add_argument("--dry-run", action="store_true", help="print what it would build, change nothing")
+    rs.add_argument("--flavor", metavar="NAME", help="build on this flavor instead of the one the VM had (for a "
+                                                     "flavor that has been retired since)")
+    fb = sub.add_parser("failback", help="build the source VM again when its volumes are gone too, copying them "
+                                         "back from the destination",
+                        description="build the source VM again after the source VM and some or all of its volumes "
+                                    "were deleted. The missing volumes are created again at the source and filled "
+                                    "from the destination; a source volume that is still there is attached as it "
+                                    "is and never written to. The destination VM must be stopped. Asks "
+                                    "'Type <name>' unless --yes.")
+    fb.add_argument("target", help="the VM name or ID the migrate ran with")
+    fb.add_argument("--yes", action="store_true", help="no prompt (required when stdin is not a terminal)")
+    fb.add_argument("--dry-run", action="store_true", help="print what it would copy and build, change nothing")
+    fb.add_argument("--flavor", metavar="NAME", help="build on this flavor instead of the one the VM had")
+    fb.add_argument("--volume-type", metavar="TYPE", help="create the new source volumes with this volume type")
+    fb.add_argument("--verify", metavar="MODE", choices=("readback", "full", "none"),
+                    help="readback (default), full, or none: how each copied volume is checked")
     text = "delete old rolled-back state directories and batch log directories"
     pp = sub.add_parser("prune", help=text, description=text + ". Never a live state, never a plan-only state.")
     pp.add_argument("--older-than", metavar="Nd", required=True, help="age, in days: 30d (at least 1d)")
@@ -322,7 +349,7 @@ def _main(argv):
     # 'plan volume ...' is the dry-run of 'volume' (a VM named "volume" is planned with --vm volume).
     if cmd == "plan" and rest[:1] == ["volume"]:
         return run_plan_volume(rest[1:])
-    if cmd in ("plan", "migrate", "volume", "rollback", "prune"):
+    if cmd in ("plan", "migrate", "volume", "rollback", "restore-source", "failback", "prune"):
         if not rest:
             _help([cmd, "--help"])
             return 2
@@ -383,6 +410,54 @@ def _main(argv):
             raise Die("--json goes with --dry-run")
         return run_rollback(targets[0], yes="--yes" in flags, dry_run="--dry-run" in flags, as_json="--json" in flags,
                             ask=True)
+    if cmd == "restore-source":
+        usage = "restore-source takes <target> [--yes] [--dry-run] [--flavor <name>]"
+        targets, flavor, yes, dry_run, i = [], "", False, False, 0
+        while i < len(rest):
+            a = rest[i]
+            if a == "--flavor":
+                if i + 1 >= len(rest):
+                    raise Die("--flavor takes a flavor name: " + usage)
+                flavor, i = rest[i + 1], i + 2
+                continue
+            if a == "--yes":
+                yes = True
+            elif a == "--dry-run":
+                dry_run = True
+            elif a.startswith("-"):
+                raise Die("unknown option %s: %s" % (a, usage))
+            else:
+                targets.append(a)
+            i += 1
+        if len(targets) != 1:
+            raise Die("%s (got %d targets)" % (usage, len(targets)))
+        return run_restore_source(targets[0], yes=yes, dry_run=dry_run, flavor=flavor, ask=True)
+    if cmd == "failback":
+        usage = ("failback takes <target> [--yes] [--dry-run] [--flavor <name>] [--volume-type <type>] "
+                 "[--verify readback|full|none]")
+        targets, vals, yes, dry_run, i = [], {"--flavor": "", "--volume-type": "", "--verify": ""}, False, False, 0
+        while i < len(rest):
+            a = rest[i]
+            if a in vals:
+                if i + 1 >= len(rest):
+                    raise Die("%s takes a value: %s" % (a, usage))
+                vals[a], i = rest[i + 1], i + 2
+                continue
+            if a == "--yes":
+                yes = True
+            elif a == "--dry-run":
+                dry_run = True
+            elif a.startswith("-"):
+                raise Die("unknown option %s: %s" % (a, usage))
+            else:
+                targets.append(a)
+            i += 1
+        if len(targets) != 1:
+            raise Die("%s (got %d targets)" % (usage, len(targets)))
+        if vals["--verify"] and vals["--verify"] not in ("readback", "full", "none"):
+            raise Die("--verify takes readback, full or none")
+        return run_failback(targets[0], yes=yes, dry_run=dry_run, flavor=vals["--flavor"],
+                            volume_type=vals["--volume-type"], verify=vals["--verify"], ask=True)
     if cmd == "prune":
         from .prune import run_prune
         return run_prune(rest)
@@ -468,6 +543,184 @@ def run_volume(target, args):
             st = getattr(r, "volume_state", None)  # R3: the state directory lock ends with the run, as for a VM
             if st is not None:
                 st.unlock()
+    return 0
+
+
+def run_restore_source(target, yes=True, dry_run=False, flavor="", ask=False):
+    """migrate restore-source <target>: build the source VM again, from the state and the source volumes that are
+    still there (DESIGN-RESTORE-SOURCE.md, case A).
+
+    This is the way on from where A20 stops a rollback: the source VM is gone, so rollback refuses to delete the
+    destination. Nothing at the destination is read or touched here. Not one byte is written to a volume: the
+    volumes are attached as they are, holding what they held when migrate stopped the source."""
+    from .restore import (build_server, check_name_free, classify_volumes, finish, refuse_busy, restore_ports,
+                          source_gone)
+    from .rollback import recorded_source_id, _age
+    cfg = config.load()
+    st = StateDir(target)
+    if not os.path.exists(os.path.join(st.path, "server.json")):
+        raise Die("no state for %s in %s: restore-source rebuilds the source VM from what a migrate recorded"
+                  % (target, st.path))
+    note, origin = rollback_scope(cfg, st)
+    cfg.scope_origin = origin
+    if note:
+        log(note)
+    o = Options()
+    if flavor:
+        o.ov_flavor = flavor
+    r = Run(cfg, o)
+    r.check_project_scope()
+    server = st.json("server.json")
+    sid = recorded_source_id(server)
+    if sid is None:
+        raise Die("state %s has no source id in server.json: nothing was done" % st.path)
+    vmname = jqs(server.get("name")) or target
+
+    # R2: the source really is gone. Still there means this is a rollback's job, not this command's.
+    gone, status = source_gone(r, sid)
+    if not gone:
+        raise Die("the source VM %s (%s) is still there, status %s: nothing was done. restore-source only builds a "
+                  "VM that was deleted. To undo the migration while the source still exists, use 'migrate rollback "
+                  "%s'" % (vmname, sid, status, target))
+    # R3/R4: every volume of the VM is back and free.
+    present, missing, busy = classify_volumes(r, st)
+    refuse_busy(r, busy)
+    if missing:
+        raise Die("%d of this VM's %d source volumes no longer exist (%s): restore-source attaches the volumes that "
+                  "are still there and cannot bring a deleted one back. Nothing was done. Copying them back from "
+                  "the destination is what 'migrate failback' is for"
+                  % (len(missing), len(missing) + len(present),
+                     " ".join(jqs(v.get("id")) for v in missing)))
+    check_name_free(r, st, vmname)
+
+    stop = st.read("t-stop").strip()
+    age = _age(int(time.time()) - int(stop)) if stop.isdigit() else "unknown"
+    print("restore-source %s" % target, file=sys.stderr)
+    print("  source VM %s (%s) is gone; it is built again from this state" % (vmname, sid), file=sys.stderr)
+    print("  volumes attached as they are: %s" % " ".join(jqs(v.get("id")) for v in present), file=sys.stderr)
+    print("  their data is what it was when migrate stopped the source, %s ago: anything the destination VM "
+          "wrote since is NOT in them" % age, file=sys.stderr)
+    print("  the destination is not touched", file=sys.stderr)
+    if dry_run:
+        return 0
+    if ask and not yes:
+        if not sys.stdin.isatty():
+            print("ERROR: stdin is not a terminal: re-run with --yes to restore without confirmation",
+                  file=sys.stderr, flush=True)
+            raise Exit(contract.EXIT_USAGE)
+        sys.stderr.write("Type %s to build it again: " % vmname)
+        sys.stderr.flush()
+        if sys.stdin.readline().rstrip("\r\n") not in (vmname, target):
+            raise Die("not confirmed, nothing changed")
+    with locking.held(cfg):
+        st.lock()
+        try:
+            pids = restore_ports(r, st, vmname)
+            new_sid = build_server(r, st, o, pids, {jqs(v.get("id")): jqs(v.get("id")) for v in present})
+            finish(r, st, new_sid, server)
+        finally:
+            st.unlock()
+    return 0
+
+
+def run_failback(target, yes=True, dry_run=False, flavor="", volume_type="", verify="", ask=False):
+    """migrate failback <target>: build the source VM again when its volumes are gone too, filling new source
+    volumes from the destination (DESIGN-RESTORE-SOURCE.md, case B).
+
+    Unlike restore-source this writes, but only into volumes it creates here and records in 'failback-volumes'
+    first (T-WRITE). A source volume that was already there is attached as it is, never written to, so
+    "overwrite a source that is still alive" stays out of reach."""
+    from .restore import (build_server, check_name_free, classify_volumes, copy_back, create_source_volume,
+                          finish, refuse_busy, restore_ports, source_gone)
+    from .rollback import object_status, recorded_source_id
+    cfg = config.load()
+    st = StateDir(target)
+    if not os.path.exists(os.path.join(st.path, "server.json")):
+        raise Die("no state for %s in %s: failback rebuilds the source VM from what a migrate recorded"
+                  % (target, st.path))
+    note, origin = rollback_scope(cfg, st)
+    cfg.scope_origin = origin
+    if note:
+        log(note)
+    o = Options()
+    if flavor:
+        o.ov_flavor = flavor
+    if verify:
+        o.verify = verify
+    r = Run(cfg, o)
+    r.check_project_scope()
+    server = st.json("server.json")
+    sid = recorded_source_id(server)
+    if sid is None:
+        raise Die("state %s has no source id in server.json: nothing was done" % st.path)
+    vmname = jqs(server.get("name")) or target
+
+    gone, status = source_gone(r, sid)
+    if not gone:
+        raise Die("the source VM %s (%s) is still there, status %s: nothing was done. failback only rebuilds a VM "
+                  "that was deleted" % (vmname, sid, status))
+    present, missing, busy = classify_volumes(r, st)
+    refuse_busy(r, busy)
+    if not missing:
+        raise Die("every source volume of %s is still there: nothing needs copying back, and failback will not "
+                  "write over volumes it did not create. Use 'migrate restore-source %s'" % (vmname, target))
+    # The destination must be still, or the copy reads a volume while it is being written to.
+    dsid = st.read("dst-server-id").strip()
+    if dsid:
+        dstatus, why = object_status(r.dst, "server", dsid)
+        if dstatus is None:
+            raise Die("cannot read the destination VM %s (%s): nothing was done" % (dsid, why))
+        if dstatus not in ("SHUTOFF", "GONE"):
+            raise Die("the destination VM %s is %s: stop it first ('openstack server stop %s'). Copying a volume "
+                      "that is being written to gives a torn copy; nothing was done" % (dsid, dstatus, dsid))
+    print("failback %s" % target, file=sys.stderr)
+    print("  source VM %s (%s) is gone and is built again from this state" % (vmname, sid), file=sys.stderr)
+    for v in missing:
+        print("  volume %s (%s, %s GB) is gone: created again and filled from the destination"
+              % (jqs(v.get("id")), jqs(v.get("name")) or "no name", v.get("size")), file=sys.stderr)
+    for v in present:
+        print("  volume %s (%s) is still there: attached as it is, NOT written to (its data is from the "
+              "migration, not from the destination)" % (jqs(v.get("id")), jqs(v.get("name")) or "no name"),
+              file=sys.stderr)
+    if present and missing:
+        print("  NOTE the restored VM will have disks from two different moments", file=sys.stderr)
+    if dry_run:
+        return 0
+    check_name_free(r, st, vmname)
+    if ask and not yes:
+        if not sys.stdin.isatty():
+            print("ERROR: stdin is not a terminal: re-run with --yes to fail back without confirmation",
+                  file=sys.stderr, flush=True)
+            raise Exit(contract.EXIT_USAGE)
+        sys.stderr.write("Type %s to build it again: " % vmname)
+        sys.stderr.flush()
+        if sys.stdin.readline().rstrip("\r\n") not in (vmname, target):
+            raise Die("not confirmed, nothing changed")
+    with locking.held(cfg):
+        st.lock()
+        try:
+            volume_of = {jqs(v.get("id")): jqs(v.get("id")) for v in present}
+            # A half-filled volume is worse than none, but a finished one is worth keeping: on failure the
+            # volumes whose copy did not finish are deleted and the verified ones stay, so running the same
+            # command again carries on from here instead of copying everything a second time.
+            from .restore import drop_half_made, reusable
+            try:
+                for vol in missing:
+                    svid = jqs(vol.get("id"))
+                    new = reusable(r, st, svid)
+                    if new is None:
+                        new = create_source_volume(r, st, vol, volume_type)
+                        copy_back(r, st, svid, new, vol.get("size"))
+                        st.append("failback-map", "%s %s" % (svid, new))
+                    volume_of[svid] = new
+            except BaseException:
+                drop_half_made(r, st)
+                raise
+            pids = restore_ports(r, st, vmname)
+            new_sid = build_server(r, st, o, pids, volume_of)
+            finish(r, st, new_sid, server)
+        finally:
+            st.unlock()
     return 0
 
 

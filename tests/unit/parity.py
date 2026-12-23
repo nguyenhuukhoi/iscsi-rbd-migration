@@ -663,6 +663,25 @@ V13_POOL_LINE = re.compile(r"^(.*?)  (?:OK    |FAIL  )RBD access to pool \S+$") 
 # Intended: v1.2.0 VTM: the state file volume-types (<source id> <type|-> <pool> per destination volume), app only.
 V13_APP_FILES_DROP = re.compile(r"(^|/)volume-types$")
 
+# 1.3.0 (T-NIC): the app records where it read the NIC order from; the bash build has no such file and orders
+# the NICs by "port list --server", which is port-id order. The ordering itself is compared by v14unit and on
+# the lab against virsh; here only the extra file is taken out.
+V14_APP_FILES_DROP = re.compile(r"(^|/)nic-order$")
+V14_APP_OUT_DROP = (re.compile(r"^(\[[^]]*\] )?INFO NIC order: "),
+                    re.compile(r"^(\[[^]]*\] )?WARN (the source VM reports no usable addresses|source port \S+ has no fixed IP)"))
+
+
+def v14_rule(p):
+    """Apply the 1.3.0 rule to an app result p (in place): the nic-order state file and the lines the NIC order
+    adds. The bash build orders the NICs by 'port list --server'; where that order differs from the guest's, the
+    app deliberately does not match it, which is the whole point of T-NIC."""
+    def drop_lines(text):
+        return "".join(l for l in text.splitlines(True)
+                       if not any(x.search(l.rstrip("\n")) for x in V14_APP_OUT_DROP))
+    p["out"], p["err"] = drop_lines(p["out"]), drop_lines(p["err"])
+    p["files"] = {k: (drop_lines(v) if k.startswith("log/") else v) for k, v in p["files"].items()
+                  if not V14_APP_FILES_DROP.search(k)}
+
 
 def v13_rule(p):
     """Apply the 1.2.0 rule to an app result p (in place): the VOLUME_TYPE_MAP and R3 lines of its out, err and log
@@ -709,6 +728,7 @@ def compare(name, args, world=None, env=None, conf=None, expect_diff=(), pre_sta
     v11_rule(p)  # 1.1.0: before the other rules, while each step's calls are still marked
     v12_rule(p)  # 1.1.1: the same, right after it
     v13_rule(p)  # 1.2.0: VOLUME_TYPE_MAP and R3 lines, the volume-types state file
+    v14_rule(p)  # 1.3.0: the nic-order state file and the NIC order lines (T-NIC)
     if not v72:
         nsteps = len(args) if args and isinstance(args[0], list) else 1
         v72_rule(b, p, impls[1].split("+") if "+" in impls[1] else [impls[1]] * nsteps)

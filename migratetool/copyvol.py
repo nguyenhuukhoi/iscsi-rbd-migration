@@ -156,14 +156,19 @@ def create_dest_volume(r, vid, st):
 GUEST_PROP_RE = re.compile(r"^(hw_|os_distro$|os_type$|os_secure_boot$|os_require_quiesce$|hypervisor_type$|architecture$|vm_mode$)")
 
 
-def copy_volume_props(r, vj, dvid):
-    """Boot and guest metadata the destination Nova needs."""
+def copy_volume_props(r, vj, dvid, cloud=None):
+    """Boot and guest metadata the destination Nova needs.
+
+    cloud: the destination by default, which is every migration path. 'migrate failback' passes the source,
+    for a volume it is building there: without the bootable flag Nova refuses the volume as a root disk
+    ("Block Device <id> is not bootable"), and the guest properties are what the hypervisor boots it with."""
+    cloud = cloud or r.dst
     if jqs(vj.get("bootable")) in ("true", "True"):
-        r.dst.out("volume", "set", dvid, "--bootable")
+        cloud.out("volume", "set", dvid, "--bootable")
     meta = jq_alt(vj.get("volume_image_metadata"), {})
     for k, v in (meta.items() if isinstance(meta, dict) else []):
         if GUEST_PROP_RE.search(k):
-            r.dst.out("volume", "set", dvid, "--image-property", "%s=%s" % (k, jqs(v)))
+            cloud.out("volume", "set", dvid, "--image-property", "%s=%s" % (k, jqs(v)))
 
 
 # --- clone ------------------------------------------------------------------------------------
