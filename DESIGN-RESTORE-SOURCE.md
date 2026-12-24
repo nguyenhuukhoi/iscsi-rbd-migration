@@ -221,6 +221,26 @@ Ban đầu định để sang bản sau, nhưng user chốt làm luôn. Cách gh
 Quy ước dữ liệu: `t_stop` trả về dạng ISO-8601 UTC **giống rollback**, không phải epoch — lần đầu trả epoch
 thì UI vẽ ra ngày sai một tháng (xem test report, lỗi UI-1).
 
+### 6c. Một nút, không phải hai (user chốt 24/12)
+
+Hai lệnh vẫn là hai lệnh riêng ở CLI và ở API. Nhưng trên UI chỉ có **một nút `Dựng lại VM nguồn…`**, vì câu
+hỏi "volume nguồn còn hay mất" là thứ operator **không nhìn thấy được từ màn hình** — bắt họ chọn giữa hai nút
+là giao việc của máy cho người.
+
+Cách chọn: UI gọi `/api/restore-source` trước. Khi volume đã mất, chính engine từ chối và câu từ chối **nêu tên
+`failback`**; UI lấy đó làm câu trả lời (không phải lỗi để hiện ra) rồi gọi `/api/failback`. Nghĩa là engine
+vẫn là nơi quyết định, UI không tự đoán bằng dữ liệu của mình.
+
+Ca nào thì đọc ở **tiêu đề hộp thoại**:
+
+- `Dựng lại VM nguồn <tên> — volume còn đủ`
+- `Dựng lại VM nguồn <tên> — phải copy ngược từ đích`
+
+Nút chạy trong hộp thoại giữ nhãn ngắn (`Dựng lại VM nguồn <tên>`): ca đã nằm ở tiêu đề và trong thân hộp thoại.
+
+Rollback **không** gộp vào nút này. Nó ngược hẳn về điều kiện lẫn hậu quả — dùng khi nguồn **còn sống** và nó
+**xóa bên đích** — nên giữ nút đỏ riêng; gộp "xóa đích" với "dựng lại nguồn" là mời tai nạn.
+
 ## 7. Kế hoạch test
 
 1. **Unit**: `nic_order()` với bảng dữ liệu — hai mạng, mạng đảo, hai NIC cùng mạng, có floating IP,

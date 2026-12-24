@@ -19,7 +19,7 @@ from . import contract, proc
 from .context import flavor_name
 from .rollback import object_status, reassociate_floating_ips
 from .server import USER_DATA, _reserve_port
-from .util import Die, jq_alt, jqs, log
+from .util import Die, jq_alt, jqs, log, words
 
 
 # --- reading what is left -----------------------------------------------------------------------
@@ -93,6 +93,28 @@ def check_flavor(r, o, server):
 
 
 # --- ports --------------------------------------------------------------------------------------
+def _reserved_port(r, pid, want):
+    """The recorded reserve port for this NIC, if it is there, free, and still holds the MAC the state recorded.
+
+    Anything else returns "" and the caller makes the port again: a reserve port that someone attached elsewhere,
+    or whose MAC no longer matches, is not this VM's address to take."""
+    if not pid:
+        return ""
+    status, _why = object_status(r.src, "port", pid)
+    if status in (None, "GONE"):
+        return ""
+    mac = (r.src.try_value_inherit("port", "show", pid, "-f", "value", "-c", "mac_address") or "").strip()
+    if jqs(want.get("mac")) and mac and mac != jqs(want.get("mac")):
+        log("WARN reserve port %s has MAC %s, the state recorded %s: making the port again instead"
+            % (pid, mac, jqs(want.get("mac"))))
+        return ""
+    dev = (r.src.try_value_inherit("port", "show", pid, "-f", "value", "-c", "device_id") or "").strip()
+    if dev:
+        raise Die("the reserve port %s holding %s is attached to %s: nothing was done. That address belongs to "
+                  "another VM now, so this state is not its owner" % (pid, jqs(want.get("ip")), dev))
+    return pid
+
+
 def restore_ports(r, st, vmname):
     """The ports of the restored VM, in the NIC order the state recorded (T-NIC).
 
@@ -110,12 +132,24 @@ def restore_ports(r, st, vmname):
     elif not st.exists("nic-order") and len(ids) > 1:
         log("WARN this state was written before the NIC order was recorded: the restored VM may get its NICs in "
             "another order than the VM had (check with 'ip -o link' by MAC)")
+    # The reserve ports migrate made when Nova took its own port away ("Nova removed its own port; reserved <ip>
+    # <mac> again as <id>"). port-ids.json still names the Nova port there, and deleting the source VM deletes it,
+    # so after a plain migration every id above is GONE while the reserve port holds that very IP and MAC. Making
+    # the port again would then collide with it (409 "mac address is in use") after all the copying is done.
+    # rollback reads source-ports first for the same reason; this does the same, by position.
+    reserve = words(st.read("source-ports")) if st.exists("source-ports") else []
     out = []
     for i, pid in enumerate(ids):
         status, why = object_status(r.src, "port", pid)
         if status is None:
             raise Die("cannot read source port %s (%s): nothing was done" % (pid, why))
         if status == "GONE":
+            held = _reserved_port(r, reserve[i] if i < len(reserve) else "", ports[i])
+            if held:
+                log("port %d: %s %s was deleted with the VM; the reserve port %s kept its address, used again"
+                    % (i, jqs(ports[i].get("ip")), jqs(ports[i].get("mac")), held))
+                out.append(held)
+                continue
             new = _reserve_port(r, st.arg, st, ports[i], i, name="%s-restore-%d" % (vmname, i))
             log("port %d: %s %s was deleted with the VM, made again as %s"
                 % (i, jqs(ports[i].get("ip")), jqs(ports[i].get("mac")), new))

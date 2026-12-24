@@ -94,5 +94,56 @@ case("T11 every address belongs to no port: fallback, nothing invented",
 case("T12 one NIC: the same answer either way",
      {"addresses": {"vlan120": ["192.168.120.67"]}}, [P4A], ports((P4A, ["192.168.120.67"])), [P4A])
 
+
+
+# --- T13-T18: _reserved_port, the reserve port a deleted Nova port leaves behind -------------------
+# migrate records the Nova port in port-ids.json, then (when it stops the source) replaces it with a reserve port
+# of its own holding the same IP and MAC, recorded in source-ports. Deleting the source VM deletes the Nova port
+# but not the reserve one, so after a plain migration every id of port-ids.json is GONE while its address is held
+# by a port that is still there. Measured on the lab on 24/12: failback died with 409 "mac address is in use"
+# after copying 6 GB back, because it tried to make the port again instead of using that one.
+import migratetool.restore as R  # noqa: E402
+from migratetool.util import Die  # noqa: E402
+
+
+class FakeCloud:
+    """'port show <id> -f value -c <column>' answers out of one dict; None means the column is unreadable."""
+
+    def __init__(self, columns):
+        self.columns = columns
+
+    def try_value_inherit(self, *argv):
+        return self.columns.get(argv[-1])
+
+
+class FakeRun:
+    def __init__(self, columns):
+        self.src = FakeCloud(columns)
+
+
+def reserved(label, pid, status, columns, want, want_raises=False):
+    """_reserved_port with object_status stubbed: it is covered by the rollback suite, not by this one."""
+    real, R.object_status = R.object_status, lambda cloud, kind, oid: (status, "")
+    try:
+        got = R._reserved_port(FakeRun(columns), pid, {"mac": "fa:16:3e:4e:c9:ef", "ip": "192.168.120.32"})
+        ok(label, not want_raises and got == want, "got=%r want=%r" % (got, want))
+    except Die as e:
+        ok(label, want_raises and want in str(e), "Die: %s" % e)
+    finally:
+        R.object_status = real
+
+
+RES = "dc7ce269-546f-4685-b0bb-828727cf8fca"
+MAC = {"mac_address": "fa:16:3e:4e:c9:ef", "device_id": ""}
+
+reserved("T13 no reserve port recorded for this NIC: the port is made again", "", "DOWN", MAC, "")
+reserved("T14 the reserve port is gone too: the port is made again", RES, "GONE", MAC, "")
+reserved("T15 the reserve port is there, free, right MAC: used again", RES, "DOWN", MAC, RES)
+reserved("T16 the reserve port holds another MAC: not this VM's address, the port is made again",
+         RES, "DOWN", {"mac_address": "fa:16:3e:00:00:01", "device_id": ""}, "")
+reserved("T17 the reserve port is attached to another VM: nothing is done",
+         RES, "DOWN", {"mac_address": "fa:16:3e:4e:c9:ef", "device_id": "9b1c"}, "is attached to", True)
+reserved("T18 the reserve port is unreadable: the port is made again rather than assumed free", RES, None, MAC, "")
+
 print("TOTAL pass=%d fail=%d" % (PASS, FAIL))
 sys.exit(1 if FAIL else 0)

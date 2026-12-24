@@ -224,9 +224,8 @@
   <div id="run-empty" class="card"><h2>Không có job nào đang chạy</h2><p class="hint">Plan ở màn Instance hoặc Volume rồi xác nhận; job đã xong xem ở Lịch sử.</p></div>
   <div id="run-pin-note" class="msg info hidden" role="status"><span id="run-pin-text"></span> <button type="button" id="run-pin-back" class="btn small">Xem job đang chạy</button></div>
   <div id="run-rollback-wrap" class="hidden"><button type="button" id="run-rollback" class="btn danger">Rollback…</button></div>
-  <div id="run-restore-wrap" class="hidden"><button type="button" id="run-restore-source" class="btn">Dựng lại nguồn…</button>
-    <button type="button" id="run-failback" class="btn">Failback…</button>
-    <span class="hint">nguồn đã bị xóa: dựng lại VM nguồn từ state (volume còn) hoặc copy ngược từ đích (volume mất)</span></div><div id="run-panel" class="row hidden">
+  <div id="run-restore-wrap" class="hidden"><button type="button" id="run-restore-source" class="btn">Dựng lại VM nguồn…</button>
+    <span class="hint">khi VM nguồn đã bị xóa: dựng nó lại ở nguồn. Volume nguồn còn thì gắn lại nguyên trạng; mất rồi thì copy ngược từ đích — bấm vào để xem trường hợp nào trước khi chạy</span></div><div id="run-panel" class="row hidden">
     <div class="card grow3">
       <div class="bar"><h2 id="run-title"></h2><span id="run-connection" class="pill skip push" role="status">Đang kết nối…</span></div><div id="run-failure" class="msg err hidden"></div>
       <div class="hint" id="run-sub"></div>
