@@ -121,6 +121,8 @@ sudo /opt/mig-src/migui/deploy/install.sh     # UI, chỉ khi không còn job
 | [DEPLOY.md](DEPLOY.md) | Host, credentials, Ceph, iSCSI, systemd và nâng cấp |
 | [RUNBOOK.md](RUNBOOK.md) | Chiến dịch, nghiệm thu, sự cố và bàn giao ca |
 | [UI.md](UI.md) | Thao tác từng màn hình web |
+| [Thông báo](docs/alerts.md) | Cấu hình email, Telegram, OpenID, người nhận ở Xác nhận và xử lý lỗi |
+| [Thiết kế thông báo](docs/alerts-design.md) | Sự kiện, quyền qua group trên project nguồn, hàng đợi và giới hạn |
 | [DEVELOPING.md](DEVELOPING.md) | Code, test, release và chống leak |
 | [CHANGELOG.md](CHANGELOG.md) | Lịch sử sản phẩm |
 | [RELEASE-1.0.0.md](RELEASE-1.0.0.md) | Bằng chứng gate lab 22/11 và danh sách gate chưa chạy |

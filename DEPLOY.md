@@ -352,6 +352,8 @@ systemctl cat migui-runner | grep -E '^(ProtectClock|DeviceAllow|DevicePolicy|Pr
 
 ### Email và Telegram
 
+Xem [hướng dẫn từng bước và cách đọc audit](docs/alerts.md) hoặc [thiết kế thông báo](docs/alerts-design.md).
+
 Cấu hình trên runner trong `/opt/mig/migrate.conf` hoặc file `MIG_CONF` chỉ định. Giữ nguyên các thông số migration, thêm các dòng cần dùng, không dùng `export`. File chứa bí mật phải thuộc root và có quyền `0600`. Ví dụ cho web UI dùng dữ liệu giả.
 
 ```bash

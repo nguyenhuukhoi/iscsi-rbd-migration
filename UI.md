@@ -99,6 +99,8 @@ Plan chạy tối đa 4 VM cùng lúc mặc định runner. Chỉ event plan đ�
 
 ## 6. Xác nhận
 
+Xem [ví dụ chọn người nhận cho một hoặc nhiều project](docs/alerts.md#chọn-người-nhận-trên-web).
+
 Trong **Nhận thông báo**, nhập một hoặc nhiều email và Telegram Chat ID, cách nhau bằng dấu phẩy, dấu chấm phẩy hoặc khoảng trắng. Ví dụ `ops@example.org, dev@example.org` và `-1001234567890, 123456789`. Mỗi kênh tối đa 50 địa chỉ. Để trống email để lấy email user OpenID có quyền qua group trên project nguồn. Nếu không tra được, runner ghi cảnh báo và bỏ gửi email. Telegram và email khi tắt OpenID dùng `ALERT_MAP_FILE` theo project nguồn, rồi tới mặc định trong `migrate.conf`. Ví dụ nhập riêng email sẽ giữ tuyến Telegram của từng project.
 
 - Sau khi runner nhận lệnh chạy, web nhớ danh sách cho lần xác nhận migrate và rollback kế tiếp, kể cả khi tải lại trang. Sửa để thay thế hoặc xóa để dùng lại cấu hình. Đóng hộp thoại mà chưa chạy giữ nguyên danh sách trước. Phiên mới bắt đầu với danh sách trống.

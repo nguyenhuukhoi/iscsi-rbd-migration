@@ -1,0 +1,142 @@
+# Hướng dẫn gửi thông báo email và Telegram
+
+[Thiết kế và danh sách sự kiện](alerts-design.md) · [Thao tác trên web](../UI.md#6-xác-nhận) · [Cài đặt runner](../DEPLOY.md#email-và-telegram)
+
+**Nếu runner đã được cấu hình**, đi thẳng đến [Chọn người nhận trên web](#chọn-người-nhận-trên-web). Nếu muốn dùng email trong file map ngay từ đầu, đặt `MIG_ALERT_OPENID_EMAIL=0`. Mặc định bằng `1` và khi tra OpenID thất bại, runner bỏ gửi email.
+
+## Chọn người nhận trên web
+
+1. Chọn VM. Số cạnh checkbox cập nhật theo thứ tự từ trên xuống trong bảng, kể cả khi bạn tick dòng cuối trước. Xóa bộ lọc để xem cả những dòng đang ẩn.
+2. Chạy **Plan**. Mỗi dòng `PLAN-FAIL` báo riêng cho admin. Dòng thành công không gửi tin. Kiểm tra lại danh sách có thể chạy ở **Xác nhận**.
+3. Trong **Nhận thông báo**, xem lại cả hai ô, đặc biệt khi vừa chạy cho project khác trong cùng phiên. Khi rollback, kiểm tra hai ô này trong lần xác nhận rollback.
+4. Nhập một hoặc nhiều địa chỉ cho từng kênh, hoặc xóa nội dung để dùng cấu hình tự động. Dùng dấu phẩy, dấu chấm phẩy hoặc khoảng trắng. Mỗi kênh tối đa 50 mục. Chat ID phải là số nguyên khác 0, giữ dấu âm của nhóm.
+5. Kiểm tra tác động, xác nhận cảnh báo và bấm **Chạy**. Sau khi runner nhận lệnh, web nhớ hai ô trong phiên hiện tại, kể cả khi tải lại trang. Đóng hộp thoại trước khi chạy sẽ không lưu chỉnh sửa. Đăng nhập phiên mới sẽ có hai ô trống.
+
+| Email | Telegram Chat ID | Kết quả cho mỗi job |
+|---|---|---|
+| Trống | Trống | Email theo OpenID nếu bật, nếu tắt thì theo map. Telegram theo map |
+| `ops@example.org,dev@example.org` | Trống | Cả hai email nhận tin mọi job. Chat ID theo từng project |
+| Trống | `-1001234567890,123456789` | Email tự động theo từng project. Cả hai chat nhận tin mọi job |
+| `ops@example.org` | `123456789` | Chỉ gửi đến email và chat đã nhập |
+
+**Ví dụ chạy nhiều project.** Bạn chuyển một VM của `finance` và một VM của `web-legacy`. Nếu hai nhóm chỉ được xem tài nguyên của mình, hãy để trống cả hai ô và kiểm tra cấu hình tự động trước. Nếu nhập email của nhóm finance, nhóm đó sẽ nhận cả thông tin VM của web-legacy. Danh sách tự động không hiển thị trong hai ô này.
+
+Mỗi job đã bắt đầu có tin bắt đầu và tin kết quả khi hoàn tất, lỗi hoặc bị hủy. Job bị bỏ qua không có tin. Ví dụ tiêu đề thư khi rollback thành công là `[migrate] Rollback complete`. Dùng ID tài nguyên và mã job trong tin để đối chiếu với lịch sử.
+
+## Cấu hình trên máy runner
+
+### 1. Chọn kênh gửi và người nhận cố định
+
+Sửa **`/opt/mig/migrate.conf`** hoặc đường dẫn do `MIG_CONF` chỉ định. Giữ các khóa migration hiện có. Mỗi khóa một dòng, không thêm `export`. Thay dữ liệu ví dụ trước khi áp dụng. Chỉ cấu hình các kênh cần dùng.
+
+```ini
+# SMTP
+MIG_ALERT_SMTP_RELAY=smtp.example.org
+MIG_ALERT_SMTP_PORT=587
+MIG_ALERT_SMTP_SECURITY=starttls
+MIG_ALERT_EMAIL_FROM=migration@example.org
+MIG_ALERT_SMTP_USER=migration@example.org
+MIG_ALERT_SMTP_PASSWORD='REPLACE_ME'
+
+# Telegram
+MIG_ALERT_TELEGRAM_TOKEN='123456789:REPLACE_ME'
+#MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
+
+# Chỉ nhận lỗi Plan
+MIG_ALERT_ADMIN_EMAILS=admin@example.org,oncall@example.org
+MIG_ALERT_ADMIN_CHATS=-1001234567890,123456789
+
+# Migrate và rollback
+MIG_ALERT_OPENID_EMAIL=1
+MIG_ALERT_OPENID_PROTOCOL=openid
+#MIG_ALERT_OPENID_IDP=example-idp
+ALERT_MAP_FILE=/opt/mig/alert-map.conf
+MIG_ALERT_DEFAULT_EMAILS=ops@example.org
+MIG_ALERT_DEFAULT_CHATS=-1002222222222
+```
+
+- **Email** — `SMTP_RELAY` trong tên khóa chỉ máy chuyển thư, `EMAIL_FROM` chỉ địa chỉ gửi. Chọn `starttls` (587), `ssl` (465) hoặc `plain` (25). Relay không cần xác thực thì bỏ cả user và password. Chỉ đăng nhập SMTP khi có TLS.
+- **Telegram** — dùng token của bot có quyền gửi vào chat đích. Nếu cần proxy HTTP, bỏ dấu `#` ở dòng proxy. Runner mở đường hầm CONNECT tới `api.telegram.org:443`. Proxy này chỉ phục vụ Telegram.
+- **Chỉ dùng một kênh** — bỏ toàn bộ khóa gửi và danh sách admin, mặc định của kênh còn lại. Đặt `-` ở cột tương ứng trong file map. Runner kiểm tra cả hai cột ngay cả khi bật OpenID.
+- **Bảo mật** — giữ file thuộc root, quyền `0600`. Không đưa token, mật khẩu thật vào Git hoặc ảnh chụp màn hình.
+
+### 2. Chọn nguồn email
+
+**Dùng OpenID** với `MIG_ALERT_OPENID_EMAIL=1` hoặc bỏ khóa này. Đặt protocol khớp Keystone nguồn. Chỉ đặt `MIG_ALERT_OPENID_IDP` khi cần giới hạn về một ID nhà cung cấp danh tính. Bỏ khóa này để xét mọi IdP dùng protocol đã chọn.
+
+Kiểm tra trên cloud nguồn trước khi dùng với người nhận thật.
+
+- Rule liên kết ánh xạ claim email vào `local.user.email`. User đã đăng nhập qua IdP và Keystone có lưu email. Chạy thử rule bằng `mapping_engine` chỉ kiểm tra kết quả ánh xạ.
+- Group của user có role trên đúng project nguồn. User chỉ có role trực tiếp không đủ điều kiện. Tên group, domain và realm tùy hệ thống.
+- Kiểm tra thời hạn membership của group trong Keystone. Với TTL bằng 0, quyền chỉ có trong token có thể không xuất hiện khi runner tra cứu. Xem thêm [cách kiểm tra quyền trong thiết kế](alerts-design.md#cách-xác-định-user-openid).
+- Tài khoản trong `SRC_RC` đọc được danh sách user và quyền hiệu lực. Đối chiếu trên shell đã nạp thông tin cloud nguồn bằng các lệnh chỉ đọc dưới đây. Thay ba ID bằng giá trị thật. Không chia sẻ kết quả chứa email.
+
+```bash
+openstack user show USER_ID -c enabled -c email
+openstack role assignment list --project PROJECT_ID --group GROUP_ID
+openstack role assignment list --project PROJECT_ID --user USER_ID --effective
+```
+
+Các lệnh trên hỗ trợ đối chiếu. Danh sách quyền hiệu lực có thể bao gồm quyền trực tiếp. Runner còn kiểm tra protocol và liên kết membership trong phản hồi API.
+
+**Dùng file map** với `MIG_ALERT_OPENID_EMAIL=0`. Khi email ở Xác nhận trống, runner tra cột email rồi mới dùng `MIG_ALERT_DEFAULT_EMAILS`. Tùy chọn này không thay đổi nơi nhận lỗi Plan hoặc Telegram.
+
+### 3. Khai báo theo project nguồn
+
+Tạo file `/opt/mig/alert-map.conf` nếu đã đặt `ALERT_MAP_FILE`. Nếu chỉ dùng OpenID và Chat ID mặc định, có thể bỏ khóa đường dẫn này.
+
+```text
+# source-project  emails                               chat-ids
+finance           ops@example.org,finance@example.org  -1001234567890,123456789
+web-legacy        web@example.org                      -
+analytics         -                                    -1003333333333
+```
+
+Ba cột cách nhau bằng khoảng trắng. Trong từng cột, dùng dấu phẩy và không chèn khoảng trắng. Tên project nguồn phân biệt hoa thường, mỗi tên một dòng. Ký tự `#` bắt đầu chú thích. Dấu `-` dùng mặc định của kênh, vì vậy vẫn có thể gửi tin nếu đã đặt mặc định chung.
+
+Ví dụ với OpenID tắt và cả hai ô trống, `web-legacy` đổi tên thành `web` ở đích vẫn gửi đến `web@example.org` và chat mặc định `-1002222222222`. Rollback cũng dùng `web-legacy`. Với OpenID bật, cột email và email mặc định đều bị bỏ qua khi chọn người nhận.
+
+### 4. Áp dụng thay đổi
+
+Sau khi sửa `migrate.conf`, chờ runner rảnh và các tin chờ đã gửi xong. Trên bản cài chuẩn, chạy các lệnh sau bằng root. Bỏ đường dẫn file map nếu không dùng.
+
+```bash
+chown root:root /opt/mig/migrate.conf /opt/mig/alert-map.conf
+chmod 0600 /opt/mig/migrate.conf /opt/mig/alert-map.conf
+systemctl restart migui-runner
+systemctl is-active migui-runner
+```
+
+Nếu chỉ sửa nội dung file map, Plan lại hoặc mở lại xác nhận rollback. Không cần restart. Đợt đang chạy giữ nguyên danh sách đã nhận.
+
+## Kiểm tra và xử lý lỗi
+
+Chạy kiểm thử từ thư mục gốc repo trên Linux. Bài test dùng SMTP loopback, Telegram giả lập và dữ liệu Keystone giả lập.
+
+```bash
+python3 -I tests/ui/alerts_test.py .
+```
+
+Trên máy chạy dịch vụ, theo dõi audit và log khởi động bằng root.
+
+```bash
+journalctl -u migui-runner -n 50 --no-pager
+tail -F /var/log/migui/audit.jsonl | grep --line-buffered 'alert-'
+```
+
+| Hiện tượng | Kiểm tra |
+|---|---|
+| Runner không khởi động | Kiểm tra quyền file, tên khóa, cặp user/password, kênh đã cấu hình cho từng danh sách admin và mặc định |
+| Không xác nhận được | Kiểm tra dòng map trùng, sai số cột, địa chỉ sai hoặc kênh chưa bật. Nếu map đổi sau Plan, tạo lại đợt |
+| Không có tin Plan | Chỉ dòng `PLAN-FAIL` gửi đến admin. Kiểm tra `MIG_ALERT_ADMIN_*` |
+| `alert-warning` với `no eligible OpenID email` | Kiểm tra protocol, IdP, email đã lưu, user đang bật, quyền qua group và TTL |
+| `alert-warning` với `Keystone lookup failed` | Kiểm tra ID project nguồn, kết nối, quyền đọc, thời gian tra, danh sách bị cắt, email sai hoặc quá 50 người. Thử lại ở đợt mới sau khi sửa |
+| `alert-failed` | Xem kênh và loại lỗi. Kiểm tra relay, TLS, proxy, quyền bot và Chat ID |
+| `alert-dropped` | Hàng đợi đầy. Kiểm tra độ trễ Keystone và dịch vụ gửi. Không có cơ chế tự gửi lại |
+| `alert-sent` nhưng chưa nhận được | SMTP hoặc Telegram đã chấp nhận tin. Kiểm tra log relay, thư rác, chat đích và danh sách còn lưu trong phiên |
+
+### Ghi chú cho bản lab cổng 8788
+
+Bản lab dùng service `migui-alerts-runner`, audit `/var/log/migui-alerts/audit.jsonl` và SMTP giả lập `127.0.0.1:18025` với `plain`, không dùng tài khoản SMTP. Xem log nhận thư bằng `journalctl -u migui-alerts-smtp -n 20 --no-pager`. Thư không ra ngoài. **Telegram trên lab có thể gửi tin thật.** Dùng chat thử nghiệm được phép nhận thông tin tài nguyên.
+
+Để thử luồng gửi mà chưa có user OpenID thật, nhập `lab-owner@example.org` ở Xác nhận trên VM thử nghiệm. Để kiểm tra trường hợp thiếu mapping, xóa email ở lần xác nhận tiếp theo và tìm `alert-warning` nếu không có user đủ điều kiện. Hai phép thử này chưa xác minh đăng nhập liên kết thật.
