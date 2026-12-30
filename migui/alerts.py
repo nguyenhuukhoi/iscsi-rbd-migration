@@ -1,6 +1,8 @@
 """Optional runner-only notification transports. Never log addresses, URLs or message bodies."""
 import http.client
 import json
+import os
+import subprocess
 import queue
 import re
 import smtplib
@@ -20,6 +22,10 @@ def parse_settings(settings):
         return values.pop("MIG_ALERT_" + key, "") or default
 
     cfg = {"telegram_token": take("TELEGRAM_TOKEN"), "telegram_proxy": take("TELEGRAM_PROXY")}
+    enabled = take("OPENID_EMAIL", "1")
+    if enabled not in ("0", "1"):
+        raise ValueError("MIG_ALERT_OPENID_EMAIL must be 0 or 1")
+    cfg.update(openid=enabled == "1", protocol=take("OPENID_PROTOCOL", "openid"), idp=take("OPENID_IDP"))
     host = take("SMTP_RELAY")
     sender = take("EMAIL_FROM")
     if host or sender:
@@ -47,8 +53,9 @@ def parse_settings(settings):
 
 
 class Alerts:
-    def __init__(self, audit, settings):
+    def __init__(self, audit, settings, cli_python=None, env=None):
         self.audit = audit
+        self.cli_python, self.env = cli_python, env
         self.cfg = parse_settings(settings)
         self.proxy = urlsplit(self.cfg.get("telegram_proxy", ""))
         if self.proxy.geturl() and (self.proxy.scheme != "http" or not self.proxy.hostname or
@@ -96,11 +103,40 @@ class Alerts:
     def resolve(self, source, overrides, projects):
         """Resolve each channel independently, once per source, never by destination."""
         mapped = projects.get(source, {})
-        return {key: overrides.get(key) or mapped.get(key) or fallback
-                for key, fallback in self.defaults.items()}
+        result = {key: overrides.get(key) or mapped.get(key) or fallback
+                  for key, fallback in self.defaults.items()}
+        if self.cfg["openid"] and not overrides.get("emails"):
+            result["emails"] = []
+        return result
 
-    def send(self, targets, event, kind, name, ident, operator, job=None, rc=None, source=None):
-        if not any(targets.values()):
+    def lookup(self, project_id):
+        if not project_id:
+            raise ValueError("missing source project ID")
+        script = os.path.join(os.path.dirname(__file__), "oidc.py")
+        result = subprocess.run([self.cli_python, "-I", script, project_id, self.cfg["protocol"], self.cfg["idp"]],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                env=self.env, timeout=45, check=True)
+        return json.loads(result.stdout)
+
+    def openid_emails(self, cache, project_id, job):
+        key = ("project", project_id) if isinstance(project_id, str) else ("project", None)
+        if key not in cache:
+            reason = "no eligible OpenID email"
+            try:
+                emails = self.recipients({"emails": list(dict.fromkeys(self.lookup(project_id)))})["emails"]
+            except Exception as exc:
+                emails, reason = [], "Keystone lookup failed: " + type(exc).__name__
+            cache[key] = (emails, reason)
+        emails, reason = cache[key]
+        if not emails and job not in cache.setdefault("warned_jobs", set()):
+            self.audit("alert-warning", job=job, channel="emails", reason=reason, source_project_id=project_id)
+            cache["warned_jobs"].add(job)
+        return emails
+
+    def send(self, targets, event, kind, name, ident, operator, job=None, rc=None, source=None,
+             project_id=None, cache=None):
+        lookup = cache is not None and self.cfg["openid"] and self.cfg.get("smtp") and not targets["emails"]
+        if not any(targets.values()) and not lookup:
             return
         title = "[migrate] " + event
         body = "%s\n%s: %s\nID: %s\nOperator: %s\n%s" % (
@@ -112,15 +148,18 @@ class Alerts:
         if rc is not None:
             body += "\nExit code: %s" % rc
         try:
-            self.pending.put_nowait((targets, title, body, job))
+            self.pending.put_nowait((targets, title, body, job, project_id, cache if lookup else None))
         except queue.Full:
             self.audit("alert-dropped", job=job, event=event)
 
     def _worker(self):
         while True:
-            targets, title, body, job = self.pending.get()
-            for channel, deliver in (("emails", self._email), ("chats", self._telegram)):
-                for address in targets[channel]:
+            targets, title, body, job, project_id, cache = self.pending.get()
+            for channel, deliver in (("chats", self._telegram), ("emails", self._email)):
+                addresses = targets[channel]
+                if channel == "emails" and cache is not None:
+                    addresses = self.openid_emails(cache, project_id, job)
+                for address in addresses:
                     try:
                         deliver(address, title, body)
                     except Exception as exc:

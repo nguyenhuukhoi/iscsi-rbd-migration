@@ -365,6 +365,9 @@ MIG_ALERT_TELEGRAM_TOKEN='123456789:REPLACE_ME'
 MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
 MIG_ALERT_ADMIN_EMAILS=admin@example.org,oncall@example.org
 MIG_ALERT_ADMIN_CHATS=-1001234567890,123456789
+MIG_ALERT_OPENID_EMAIL=1
+MIG_ALERT_OPENID_PROTOCOL=openid
+#MIG_ALERT_OPENID_IDP=example-idp
 MIG_ALERT_DEFAULT_EMAILS=ops@example.org
 MIG_ALERT_DEFAULT_CHATS=-1002222222222
 ALERT_MAP_FILE=/opt/mig/alert-map.conf
@@ -373,7 +376,14 @@ ALERT_MAP_FILE=/opt/mig/alert-map.conf
 - `MIG_ALERT_SMTP_RELAY` là hostname hoặc IP relay, `MIG_ALERT_EMAIL_FROM` là địa chỉ người gửi. Dùng `starttls` (587) hoặc `ssl` (465). Relay nội bộ tin cậy không đăng nhập có thể dùng `plain` (25), bỏ user và password. SMTP giả lập trong lab dùng `127.0.0.1`, cổng `18025`, `plain`.
 - `MIG_ALERT_TELEGRAM_TOKEN` là token bot. Bỏ proxy nếu truy cập trực tiếp. Proxy HTTP chỉ dùng cho Telegram, qua CONNECT tới `api.telegram.org:443`. Giữ dấu âm của Chat ID nhóm.
 - `MIG_ALERT_ADMIN_EMAILS` và `MIG_ALERT_ADMIN_CHATS` chỉ nhận `PLAN-FAIL`. Bỏ các khóa và người nhận của kênh không dùng.
-- Tiêu đề bắt đầu bằng `[migrate]`. Với từng job migrate hoặc rollback, mỗi kênh dùng danh sách nhập ở Xác nhận, nếu trống thì tra project nguồn, nếu vẫn trống thì lấy `MIG_ALERT_DEFAULT_EMAILS` hoặc `MIG_ALERT_DEFAULT_CHATS`. Kênh không có người nhận sẽ không gửi.
+- Tiêu đề bắt đầu bằng `[migrate]`. Với migrate và rollback, danh sách nhập ở Xác nhận ghi đè riêng từng kênh.
+- Khi để trống Chat ID, runner tra project nguồn trong `ALERT_MAP_FILE`, rồi dùng `MIG_ALERT_DEFAULT_CHATS`.
+- Khi để trống email, mặc định `MIG_ALERT_OPENID_EMAIL=1`. Runner lấy email đã lưu của user OpenID đang bật có quyền qua group trên đúng ID project nguồn. Quyền trực tiếp đơn thuần không đủ. Đặt `MIG_ALERT_OPENID_PROTOCOL` theo protocol của Keystone nguồn và tùy chọn `MIG_ALERT_OPENID_IDP` để giới hạn trong một IdP. Bỏ IDP để xét tất cả IdP dùng protocol này.
+- Đặt `MIG_ALERT_OPENID_EMAIL=0` để tra email theo project nguồn trong `ALERT_MAP_FILE`, rồi dùng `MIG_ALERT_DEFAULT_EMAILS`.
+
+Keystone cần nhận claim email khi user đăng nhập liên kết và ánh xạ vào `local.user.email`. Group trong rule cần được cấp role trên project. Kiểm tra thời hạn lưu thành viên group (`authorization_ttl` của IdP hoặc `[federation] default_authorization_ttl`). Nếu TTL bằng 0, quyền group chỉ có trong token có thể không tra được sau đăng nhập. Runner dùng tài khoản nguồn cần quyền đọc user và role assignment hiệu lực.
+
+Khi bật OpenID và SMTP, runner tra một lần cho mỗi project trong một đợt, kể cả khi tra lỗi. Nếu không có email hợp lệ, danh sách bị cắt, quá 45 giây hoặc truy vấn lỗi, runner ghi `alert-warning` cho job và bỏ gửi email. Không dùng email từ file map hay mặc định chung trong trường hợp này. Telegram vẫn gửi độc lập.
 
 Tạo `/opt/mig/alert-map.conf` quyền `0600`. Mỗi project một dòng. Ba cột cách nhau bằng khoảng trắng. Dùng dấu phẩy trong một cột và dấu `-` để lấy mặc định của kênh đó. Tên project nguồn phân biệt hoa thường, trước khi đổi tên qua `PROJECT_MAP_FILE`. Bỏ `ALERT_MAP_FILE` nếu chỉ dùng mặc định.
 
@@ -384,7 +394,7 @@ web-legacy        web@example.org                     -
 analytics         -                                   -1003333333333
 ```
 
-VM nguồn `web-legacy` chuyển sang project đích `web` sẽ gửi tới `web@example.org` và Chat ID mặc định. Nếu chỉ nhập Chat ID ở Xác nhận, email vẫn lấy từ dòng `web-legacy`. Mỗi job tra riêng, kể cả trong đợt có nhiều project. File map không đọc được, sai cột hoặc trùng project sẽ bị từ chối.
+Khi `MIG_ALERT_OPENID_EMAIL=0`, VM nguồn `web-legacy` chuyển sang project đích `web` sẽ gửi tới `web@example.org` và Chat ID mặc định. Nếu chỉ nhập Chat ID ở Xác nhận, email vẫn lấy từ dòng `web-legacy`. Mỗi job tra riêng, kể cả trong đợt có nhiều project. File map không đọc được, sai cột hoặc trùng project sẽ bị từ chối.
 
 Sau khi thay đổi `migrate.conf`, chờ runner rảnh rồi chạy `systemctl restart migui-runner`. Khi chỉ sửa file map, Plan lại hoặc mở lại xác nhận rollback để nạp danh sách mới.
 

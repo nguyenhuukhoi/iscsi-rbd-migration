@@ -202,7 +202,7 @@
     return el('fieldset', {class:'alert-targets'}, el('legend', {text:'Nhận thông báo (tùy chọn)'}),
       el('div', {class:'alert-fields'}, field('emails','Email','ops@example.org, admin@example.org'),
         field('chats','Telegram Chat ID','-1001234567890, 123456789')),
-      el('div', {class:'hint', text:'Nhập nhiều địa chỉ hoặc ID cách nhau bằng dấu phẩy. Mỗi ô để trống dùng cấu hình theo project nguồn, sau đó đến mặc định chung. Giá trị nhập tay được nhớ trong phiên.'}));
+      el('div', {class:'hint', text:'Dùng dấu phẩy để nhập nhiều người nhận. Email trống dùng OpenID nếu bật, nếu tắt thì tra file map. Chat ID trống luôn tra map theo project nguồn. Giá trị nhập tay được nhớ trong phiên.'}));
   }
   function recipients(prefix) {
     const values = key => $(prefix + '-' + key).value.split(/[\s,;]+/).filter(Boolean);

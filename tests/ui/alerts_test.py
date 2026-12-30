@@ -12,6 +12,7 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), sys.argv[1]]
 import harness as H
 from harness import VM1, VM2, ok
 from migui.alerts import Alerts
+from migui.oidc import addresses
 from migratetool.config import parse_conf_file
 
 messages = []
@@ -52,6 +53,7 @@ with socketserver.TCPServer(("127.0.0.1", 0), Sink) as server, tempfile.NamedTem
 MIG_ALERT_SMTP_PORT={server.server_address[1]}
 MIG_ALERT_SMTP_SECURITY=plain
 MIG_ALERT_EMAIL_FROM=sender@example.org
+MIG_ALERT_OPENID_EMAIL=0
 MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
 MIG_ALERT_ADMIN_EMAILS={admin}
 MIG_ALERT_DEFAULT_EMAILS=fallback@example.org
@@ -157,4 +159,51 @@ ALERT_MAP_FILE='{mapping.name}'
         transport.pending.join()
         ok("Delivery failure is isolated and audit omits secrets", conn.request.call_count == 4 and
            [a[0][0] for a in audit] == ["alert-failed", "alert-sent"] and "123:dummy" not in str(audit))
+    # Model Keystone responses after mapping_engine, without calling a live IdP.
+    class Identity:
+        def get(self, path, params):
+            if path == "/users":
+                assert params == {"protocol_id": "openid", "idp_id": "test-realm"}
+                data = {"users": [{"id": u, "enabled": u != "disabled", "email": u + "@example.org"}
+                                  for u in ("member", "direct", "disabled", "elsewhere")]}
+            else:
+                assert path == "/role_assignments" and params["effective"] == "true"
+                uid = params["user.id"]
+                assert uid != "disabled" and params["scope.project.id"] == "src"
+                pid = "other" if uid == "elsewhere" else "src"
+                links = {} if uid == "direct" else {"membership": "/groups/team/users/" + uid}
+                data = {"role_assignments": [{"user": {"id": uid}, "scope": {"project": {"id": pid}},
+                                              "links": links}]}
+            from unittest.mock import Mock
+            response = Mock()
+            response.json.return_value = data
+            return response
+
+    found = addresses(Identity(), "src", "openid", "test-realm")
+    ok("Only enabled OpenID members with a group-derived role on the source project", found == ["member@example.org"])
+    settings.pop("MIG_ALERT_OPENID_EMAIL")
+    logs = []
+    alerts = Alerts(lambda action, **kw: logs.append((action, kw)), settings)
+    cohort = alerts.resolve("admin", {}, projects)
+    ok("Default OpenID suppresses mapped email but preserves mapped Telegram", cohort == {"emails": [], "chats": ["-400"]})
+    cache = {}
+    with patch.object(alerts, "lookup", return_value=found) as lookup, patch.object(alerts, "_telegram") as telegram, \
+            patch.object(alerts, "_email") as mail:
+        for event in ("Migrate started", "Migrate complete"):
+            alerts.send(cohort, event, "vm", "app01", VM1, "test", job="job1", project_id="src", cache=cache)
+        alerts.pending.join()
+        ok("Resolved once per source per batch, sends both events", lookup.call_count == 1 and
+           [c.args[0] for c in mail.call_args_list] == found * 2)
+        lookup.return_value = []
+        alerts.send(cohort, "Rollback started", "rollback", "app01", VM1, "test", job="job2", project_id="empty", cache=cache)
+        lookup_error = alerts.resolve("admin", {"emails": ["manual@example.org"]}, projects)
+        alerts.pending.join()
+        lookup.side_effect = RuntimeError("do not log this")
+        alerts.send(cohort, "Migrate failed", "vm", "app01", VM1, "test", job="job3", project_id="err", cache=cache)
+        alerts.send(lookup_error, "Rollback complete", "rollback", "app01", VM1, "test", job="job4", project_id="src", cache={})
+        alerts.pending.join()
+        ok("Empty and failed lookups warn, no fallback, Telegram unaffected, manual email wins",
+           telegram.call_count == 5 and mail.call_count == 3 and mail.call_args.args[0] == "manual@example.org"
+           and [kw["job"] for action, kw in logs if action == "alert-warning"] == ["job2", "job3"]
+           and "do not log this" not in str(logs))
 sys.exit(H.total())

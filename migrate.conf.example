@@ -66,8 +66,12 @@
 #PROJECT_MAP_FILE=/opt/mig/project-map.conf
 
 # ---- Thông báo UI (xem DEPLOY.md) --------------------------------------------------------------
-# PLAN-FAIL gửi ADMIN. Migrate và rollback tra từng kênh theo thứ tự
-# Xác nhận > project nguồn trong ALERT_MAP_FILE > DEFAULT. Không export bí mật.
+# PLAN-FAIL gửi ADMIN. Xác nhận ghi đè riêng từng kênh. Không export bí mật.
+# Email trống lấy từ OpenID qua quyền group trên project nguồn. Không tìm thấy thì bỏ gửi.
+# Telegram và email khi tắt OpenID dùng ALERT_MAP_FILE theo project nguồn rồi DEFAULT.
+#MIG_ALERT_OPENID_EMAIL=1
+#MIG_ALERT_OPENID_PROTOCOL=openid
+#MIG_ALERT_OPENID_IDP=example-idp
 # Bỏ phần SMTP_USER/PASSWORD cho relay nội bộ không xác thực. Không dùng plain với mật khẩu.
 #MIG_ALERT_SMTP_RELAY=smtp.example.org
 #MIG_ALERT_SMTP_PORT=587

@@ -350,7 +350,7 @@ class Runner:
             if (settings.get("MIG_ALERT_SMTP_PASSWORD") or settings.get("MIG_ALERT_TELEGRAM_TOKEN")) and (
                     os.stat(meta["conf"]).st_mode & 0o077):
                 raise SystemExit("migui-runner: migrate.conf with MIG_ALERT_ settings requires mode 0600")
-            self.alerts = Alerts(self.audit, settings)
+            self.alerts = Alerts(self.audit, settings, self.cfg.cli_python, self.env)
         common.SECRETS.clear()
         common.SECRETS.update(settings[k] for k in ("MIG_ALERT_SMTP_PASSWORD", "MIG_ALERT_TELEGRAM_TOKEN")
                               if settings.get(k))
@@ -602,7 +602,7 @@ class Runner:
                     if not isinstance(row, dict) or not isinstance(row.get("id"), str):
                         continue
                     info = {"kind": row.get("kind"), "name": row.get("name") or "", "status": row.get("status"),
-                            "project": row.get("project"), "state": row.get("state"),
+                            "project": row.get("project"), "project_id": row.get("project_id"), "state": row.get("state"),
                             "attached_to": row.get("attached_to")}
                     self.known[(row.get("kind"), row["id"])] = info
         send({"data": data, "stderr": tail, "argv": ["migrate"] + args})
@@ -669,6 +669,7 @@ class Runner:
                             request_options=req, state="PLANNED", t_plan=utc(), plan=self.plan_summary(row),
                             checks=self.plan_checks(row), runner_version=__version__,
                             volumes_total=row.get("volumes_total")))
+            jobs[-1].source_project_id = info.get("project_id")
         if not jobs:
             send({"batch": None})
             return 1
@@ -878,6 +879,7 @@ class Runner:
         b = Batch(secrets.token_hex(8), session, kind, jobs, rule, conf if conf is not None else self.inv_conf,
                   self.cfg.confirm_ttl, operator, fingerprint, impact, conf_digest)
         b.alert_map = self.alerts.read_map()
+        b.openid_cache = {}
         for j in jobs:
             j.batch = b.id
         with self.mu:
@@ -939,6 +941,11 @@ class Runner:
                   session=session, operator=operator, request_options=None, state="PLANNED", t_plan=utc(),
                   state_dir=entry.get("dir"),
                   original=orig, runner_version=__version__)
+        filename = "volume.json" if entry.get("kind") == "vol" else "server.json"
+        record = self.state_json(entry.get("dir"), filename)
+        if isinstance(record, dict):
+            job.source_project_id = (record.get("project_id") or record.get("tenant_id") or
+                                     record.get("os-vol-tenant-attr:tenant_id"))
         rule = confirm_rule("rollback", [name], True, [ident])
         if name != ident:
             rule["alt"] = [ident]  # 19.2: the full ident (UUID, vol-<id>) typed on purpose is accepted too
@@ -1121,7 +1128,8 @@ class Runner:
         source = (j.projects or {}).get("src")
         targets = self.alerts.resolve(source, b.recipients, b.alert_map)
         self.alerts.send(targets, action + " " + status, j.kind, j.name, j.ident, j.operator,
-                         job=j.id, rc=j.rc, source=source)
+                         job=j.id, rc=j.rc, source=source, project_id=getattr(j, "source_project_id", None),
+                         cache=b.openid_cache)
 
     def run_job(self, b, j):
         j.state, j.t_start = "RUNNING", utc()
