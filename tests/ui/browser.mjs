@@ -138,9 +138,10 @@ try {
     await wait(`!document.getElementById('vm-load').disabled`, 'instance list refreshed');
   }
   await wait(`document.querySelectorAll('#vm-rows input[type=checkbox]:not(:disabled)').length >= 2`, 'at least two eligible instances');
-  await evaluate(`Array.from(document.querySelectorAll('#vm-rows input[type=checkbox]:not(:disabled)')).slice(0,2).forEach(e=>e.click())`);
+  await evaluate(`Array.from(document.querySelectorAll('#vm-rows input[type=checkbox]:not(:disabled)')).slice(0,2).reverse().forEach(e=>e.click())`);
   check('exactly two selected', await evaluate(`document.getElementById('vm-selected').textContent === '2'`));
   check('row checkboxes labelled', await evaluate(`Array.from(document.querySelectorAll('#vm-rows input[type=checkbox]')).every(e=>!!e.getAttribute('aria-label'))`));
+  check('reverse clicks retain table order', await evaluate(`Array.from(document.querySelectorAll('#vm-rows .selected .vm-order')).map(e=>e.textContent).join() === '1,2'`));
   await shot('04-selection');
   await click('vm-next'); await wait(visible('screen-options'), 'options step visible');
   await fill('o-ip','row');
@@ -164,6 +165,7 @@ try {
   await fill('cf-typed', '2');
   await evaluate(`document.querySelectorAll('#cf-warnings input[type=checkbox]').forEach(e=>e.click())`);
   await wait(`!document.getElementById('cf-run').disabled`, 'count and acknowledgements unlock run');
+  check('separate optional alert recipients', await evaluate(`['cf-emails','cf-chats'].every(id=>document.getElementById(id)?.value==='')`));
   await shot('07-confirm');
   const batchJobs = await evaluate('window.miguiTest.state.confirm.jobs');
   await click('cf-run'); await wait(visible('screen-running'), 'run accepted');

@@ -54,6 +54,7 @@ import threading
 import time
 
 from . import __version__, common
+from .alerts import Alerts
 from .common import (JOB_ID_RE, MAX_LINE, NAME_RE, USER_RE, Audit, Reject, check_ident, check_items, check_name,
                      confirm_rule, dumps, normalize_options, read_json_line, scrub, scrub_obj, typed_matches, utc)
 
@@ -318,6 +319,7 @@ class Runner:
         self.known = {}
         self.plans_running = set()
         self.audit = Audit(cfg.audit, "runner")
+        self.alerts = Alerts(self.audit)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("OS_")}
         self.env.setdefault("LANG", "C.UTF-8")
         self.env["PYTHONUNBUFFERED"] = "1"
@@ -635,6 +637,9 @@ class Runner:
         jobs = []
         by_name = False
         for (ident, ip), info, row in zip(items, known, rows):
+            if row.get("result") == "PLAN-FAIL":
+                self.alerts.send(self.alerts.admin, "Dry run failed", kind, info.get("name") or ident,
+                                 ident, operator)
             if row.get("result") not in ("PLAN-OK", "READY"):
                 continue
             by_name = by_name or needs_name(kind, row.get("effective"), options, ip)  # D2
@@ -985,6 +990,7 @@ class Runner:
     def op_run(self, msg, send, kind):
         session = self.session_of(msg)
         operator = msg["user"]
+        targets = self.alerts.recipients(msg.get("recipients", {}))
         bid, token = msg.get("batch"), msg.get("confirm_token")
         if not isinstance(bid, str) or not JOB_ID_RE.match(bid) or not isinstance(token, str):
             raise Reject(400, "batch and confirm_token are required")
@@ -1023,6 +1029,7 @@ class Runner:
             with self.mu:
                 b.state = "PLANNED"
             raise Reject(423, "a migrate runs outside the UI (pid %s): wait for it" % ", ".join(str(p) for p in busy))
+        b.recipients = targets
         b.cont = msg.get("continue_on_error") is True
         b.state = "RUNNING"
         now = utc()
@@ -1079,6 +1086,9 @@ class Runner:
                     self.audit("skip", session=j.session, job=j.id, why=b.stop_reason, operator=j.operator)
                     continue
                 self.run_job(b, j)
+                outcome = {"OK": "complete", "FAIL": "failed", "CANCELLED": "cancelled"}.get(j.state)
+                if outcome:
+                    self.job_alert(b, j, outcome)
                 if j.state == "CANCELLED":
                     b.stop, b.stop_reason = True, b.stop_reason or "cancelled"
                 elif j.state == "FAIL" and not b.cont:
@@ -1092,6 +1102,11 @@ class Runner:
                 if self.active is b:
                     self.active = None
                 self.batches.pop(b.id, None)
+
+    def job_alert(self, b, j, status):
+        action = "Rollback" if j.kind == "rollback" else "Migrate"
+        self.alerts.send(b.recipients, action + " " + status, j.kind, j.name, j.ident, j.operator,
+                         job=j.id, rc=j.rc)
 
     def run_job(self, b, j):
         j.state, j.t_start = "RUNNING", utc()
@@ -1121,6 +1136,7 @@ class Runner:
             return
         j.pid = j.pgid = p.pid  # start_new_session: the child leads its own process group
         j.proc = p
+        self.job_alert(b, j, "started")
         self.write(j)
         self.audit("start", session=j.session, job=j.id, argv=j.argv, pid=p.pid, operator=j.operator)
         with open(out_path, "rb") as f:

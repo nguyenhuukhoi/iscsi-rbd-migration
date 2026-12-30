@@ -140,6 +140,31 @@ def normalize_options(kind, options, inv=None):
     return argv
 
 
+def check_recipients(data):
+    """Only recipient lists cross the web/runner socket. Never accept a transport or credentials."""
+    if not isinstance(data, dict) or set(data) - {"emails", "chats"}:
+        raise Reject(400, "Invalid recipients")
+    result = {}
+    for field in ("emails", "chats"):
+        entries = data.get(field, [])
+        if not isinstance(entries, list) or len(entries) > 50:
+            raise Reject(400, "Tối đa 50 người nhận mỗi kênh")
+        unique = {}
+        for value in entries:
+            if not isinstance(value, str) or len(value) > 254:
+                raise Reject(400, "Invalid recipient")
+            if field == "emails":
+                if not re.fullmatch(r"[a-zA-Z0-9_+%-]+(?:\.[a-zA-Z0-9_+%-]+)*@"
+                                    r"[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?"
+                                    r"(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)+", value):
+                    raise Reject(400, "Email không hợp lệ")
+            elif not re.fullmatch(r"-?[1-9][0-9]{0,18}", value):
+                raise Reject(400, "Chat ID Telegram phải là số nguyên khác 0")
+            unique.setdefault(value.lower(), value)
+        result[field] = list(unique.values())
+    return result
+
+
 def check_items(kind, items):
     """[{"ident": ..., "ip": optional IPv4 (vm)}] -> [(ident, ip)]; no duplicates."""
     if not isinstance(items, list) or not items or len(items) > MAX_ITEMS:

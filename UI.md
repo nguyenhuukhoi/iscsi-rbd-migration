@@ -44,6 +44,8 @@ Doctor xanh cho phép inventory/list/plan/run VM hoặc volume trong phiên. Rol
 
 ## 4. Chọn Instance hoặc Volume
 
+Cột **Thứ tự** đánh số các VM đã chọn từ trên xuống theo bảng, kể cả khi tick ngược hoặc dán danh sách. Bỏ chọn một dòng sẽ cập nhật số ngay. Ô tìm chỉ ẩn dòng, kể cả dòng đã chọn. Sau Plan, xem thứ tự cuối cùng ở Xác nhận vì VM không đạt sẽ bị loại.
+
 | Control | Tác dụng |
 |---|---|
 | Host nguồn multi-select | Chọn nhiều compute host từ inventory |
@@ -96,6 +98,13 @@ Plan chạy tối đa 4 VM cùng lúc mặc định runner. Chỉ event plan đ�
 Ảnh: `docs/ui/options-instances.png`, `docs/ui/options-volumes.png`, `docs/ui/plan.png`.
 
 ## 6. Xác nhận
+
+Trong **Nhận thông báo**, nhập một hoặc nhiều email và Telegram Chat ID, cách nhau bằng dấu phẩy, dấu chấm phẩy hoặc khoảng trắng. Ví dụ `ops@example.org, dev@example.org` và `-1001234567890, 123456789`. Mỗi kênh tối đa 50 địa chỉ. Để trống cả hai nếu không cần nhận tin.
+
+- Sau khi runner nhận lệnh chạy, web nhớ danh sách cho lần xác nhận migrate và rollback kế tiếp, kể cả khi tải lại trang. Sửa để thay thế hoặc xóa để tắt. Đóng hộp thoại mà chưa chạy giữ nguyên danh sách trước. Phiên mới bắt đầu với danh sách trống.
+- Mỗi job báo khi bắt đầu, hoàn tất, lỗi hoặc bị hủy. Job bị bỏ qua không gửi. Đổi người nhận không ảnh hưởng đợt đã chạy.
+- Plan chỉ gửi các dòng `PLAN-FAIL` đến admin cố định trong [cấu hình runner](DEPLOY.md#email-và-telegram). Người nhận ở Xác nhận độc lập với admin.
+
 
 Khối tác động tóm tắt số nguồn dừng, port tháo, server/volume tạo, mode, verify và nguồn sau khi xong. Mở từng command để đọc argv, project, effective/from và nội dung plan. WARN trùng nội dung được gộp thành một checkbox; đọc và acknowledge từng cảnh báo đang hiện.
 

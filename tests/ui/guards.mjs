@@ -703,6 +703,12 @@ const invWith = (hosts, projects) => ({ data: { source: { hosts, projects }, des
   await t.$('vm-load').fire('click'); await t.$('vm-select-shown').fire('click');
   const h = t.win.miguiTest, k = h.state.vm;
   const stamp = () => { k.batch = {jobs:['a','b'],kind:'vm',uiFingerprint:h.selectionFingerprint('vm')}; };
+  const numbers = () => all(t.$('vm-rows'), e=>e.className==='vm-order').map(e=>e.textContent).filter(Boolean);
+  const boxes = all(t.$('vm-rows'), e=>e.type==='checkbox' && !e.disabled);
+  boxes[0].checked=false; await boxes[0].fire('change');
+  ok('VM order closes gaps on deselect', numbers().join() === '1');
+  boxes[0].checked=true; await boxes[0].fire('change');
+  ok('VM order follows the table after reverse clicks', numbers().join() === '1,2');
   stamp(); const before = k.batch.uiFingerprint;
   k.sel = new Set([...k.sel].reverse()); h.vmCounts();
   ok('V1 fingerprint is order-independent for the selected set', k.batch?.uiFingerprint === before);
@@ -736,9 +742,12 @@ const invWith = (hosts, projects) => ({ data: { source: { hosts, projects }, des
   ok('V1 every WARN requires explicit acknowledgement even after count matches',t.$('cf-run').disabled);
   const ack=find(t.$('cf-warnings'),e=>e.tagName==='input'); ack.checked=true; await ack.fire('change');
   ok('V1 matching count plus all warning acknowledgements enables Run',!t.$('cf-run').disabled);
+  t.$('cf-emails').value='one@example.org, two@example.org';
+  t.$('cf-chats').value='-10012; 345';
   await t.$('cf-run').fire('click');
   const body=JSON.parse(t.calls.find(c=>c.path==='/api/batches/test/run').body);
-  ok('V1 Run preserves typed, confirm_token and continue_on_error request shape',body.typed==='2' && body.confirm_token==='token-secret' && Object.keys(body).length===3);
+  ok('V1 Run preserves typed, confirm_token and continue_on_error request shape',body.typed==='2' && body.confirm_token==='token-secret' && typeof body.continue_on_error==='boolean'
+    && body.recipients.emails.join()==='one@example.org,two@example.org' && body.recipients.chats.join()==='-10012,345');
   ok('V1 names with spaces use whole lines; aliases work; duplicate names cannot bypass matching',
     h.confirmationMatches({rule:{mode:'name',expect:['VM one','VM two']}},'VM two\nVM one') &&
     !h.confirmationMatches({rule:{mode:'name',expect:['VM one','VM two']}},'VM one\nVM one') &&

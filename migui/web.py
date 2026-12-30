@@ -38,7 +38,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from . import __version__, auth
-from .common import (MAX_LINE, USER_RE, Audit, Reject, check_ident, check_items, dumps, normalize_options,
+from .common import (MAX_LINE, USER_RE, Audit, Reject, check_ident, check_items, check_recipients, dumps, normalize_options,
                      read_json_line)
 
 COOKIE = "migui_session"
@@ -83,6 +83,7 @@ class Session:
         self.id = secrets.token_hex(8)       # what the runner and the audit see, never the cookie
         self.created = self.last = time.time()
         self.doctor_ok = False
+        self.recipients = check_recipients({})
         self.batches = {}                    # batch id -> kind (vm|vol|rollback), from this session's plans
         self.changed = None                  # B4: the users-file record's 'changed' at login
         self.streams = 0                     # B8: open SSE streams
@@ -392,7 +393,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def session_info(self, s):
         now = time.time()
-        return {"session": s.id, "user": s.user, "expires_in": int(s.created + self.cfg.session_max - now),
+        return {"recipients": s.recipients, "session": s.id, "user": s.user,
+                "expires_in": int(s.created + self.cfg.session_max - now),
                 "idle_timeout": self.cfg.idle, "doctor_ok": s.doctor_ok, "version": __version__,
                 "ui_version": __version__, "features": dict(UI_FEATURES)}
 
@@ -685,6 +687,7 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(token, str) or not re.match(r"^[0-9a-f]{32}$", token):
                 raise ApiError(409, "confirm_token missing or malformed")
             msg = {"op": RUN_OPS[kind], "session": sess.id, "user": sess.user, "batch": bid, "confirm_token": token,
+                   "recipients": check_recipients(body.get("recipients", sess.recipients)),
                    "typed": body.get("typed"), "continue_on_error": body.get("continue_on_error") is True}
             try:
                 r = collect(cfg, msg, 120)
@@ -695,11 +698,12 @@ class Handler(BaseHTTPRequestHandler):
                 self.st.audit("run-refused", session=sess.id, user=sess.user, batch=bid, status=e.status)
                 raise
             with self.st.mu:
+                sess.recipients = msg["recipients"]
                 sess.batches.pop(bid, None)
             b = pick(r, "batch") or {}
             self.st.audit("run", session=sess.id, user=sess.user, batch=bid, argv=b.get("commands"),
                           jobs=pick(r, "jobs"))
-            return self.send_json(202, {"batch": b, "jobs": pick(r, "jobs")})
+            return self.send_json(202, {"batch": b, "jobs": pick(r, "jobs"), "recipients": msg["recipients"]})
         m = JOB_PATH.match(path)
         if m and m.group(2) == "/cancel":
             jid = m.group(1)

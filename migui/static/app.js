@@ -193,7 +193,24 @@
     if (name === 'running') refreshJobs();
     if (name === 'history') refreshHistory();
   }
+  // Restore only the last accepted confirmation, including after a page reload.
+  function alertFields(prefix, saved = {}) {
+    function field(key, label, placeholder) {
+      return el('label', null, label, el('input', {id: prefix + '-' + key, type:'text', autocomplete:'off',
+        spellcheck:'false', placeholder, value:(saved[key] || []).join(', ')}));
+    }
+    return el('fieldset', {class:'alert-targets'}, el('legend', {text:'Nhận thông báo (tùy chọn)'}),
+      el('div', {class:'alert-fields'}, field('emails','Email','ops@example.org, admin@example.org'),
+        field('chats','Telegram Chat ID','-1001234567890, 123456789')),
+      el('div', {class:'hint', text:'Ngăn cách bằng dấu phẩy. Giữ trong phiên này cho migrate và rollback. Xóa để tắt từng kênh.'}));
+  }
+  function recipients(prefix) {
+    const values = key => $(prefix + '-' + key).value.split(/[\s,;]+/).filter(Boolean);
+    return {emails: values('emails'), chats: values('chats')};
+  }
+
   function showLogin() {
+    clear($('cf-alerts'));
     if ($('action-dialog').open) closeDialog();
     S.session = null;
     S.overviewCounts=null;S.overviewAt=null;S.activeKey='null';S.active=null;S.campaignDoctor=false;
@@ -549,7 +566,9 @@
     return el('td', null, el('button', { type: 'button', class: 'btn danger small', text: 'Rollback…',
       on: { click: (ev) => startRollback(basename(row.state.dir), ev.currentTarget) } }));
   }
+  const orderLabels = new Map();
   function renderVm() {
+    orderLabels.clear();
     const q = $('vm-search').value.trim().toLowerCase();
     const body = clear($('vm-rows'));
     let shown = 0;
@@ -569,7 +588,9 @@
       const vols = row.volumes || [];
       const gb = vols.reduce((a, v) => a + (v.size || 0), 0);
       const ipTd = el('td', { class: 'mono nowrap' }, vmIps(row).join(', ') || '—');
-      tr.append(el('td', null, cb), el('td', null, ok ? el('strong', { text: row.name }) : row.name),
+      const number = el('strong', {class:'vm-order'});
+      orderLabels.set(row.id, number);
+      tr.append(el('td', {class:'nowrap'}, cb, number), el('td', null, ok ? el('strong', { text: row.name }) : row.name),
         idCell(row.id), el('td', {text: projectText(row)}),
         el('td', { class: 'nowrap' }, row.source_power || row.status || '—', row.locked ? el('span', { class: 'small red', text: ' locked' }) : null),
         el('td', null, el('span', { class: row.boot === 'bfv' ? 'pill ok' : 'pill skip', text: row.boot === 'bfv' ? 'BFV' : 'ephemeral' })),
@@ -583,13 +604,15 @@
         text: (S.vm.rows.length - shown) + ' instance khác bị ẩn bởi ô tìm "' + $('vm-search').value + '" · xóa ô tìm để hiện lại' })));
     }
     if (!shown && !S.vm.rows.length) body.appendChild(el('tr',null,el('td',{colSpan:12},emptyState('Chọn host hoặc project nguồn rồi tải danh sách.', '#instance','Chọn bộ lọc nguồn'))));
-    $('vm-shown').textContent = 'lọc ngay trên trình duyệt, không gọi lại CLI · đang hiện ' + shown + '/' + S.vm.rows.length;
+    $('vm-shown').textContent = 'Đang hiện ' + shown + '/' + S.vm.rows.length;
     vmCounts();
   }
   function vmCounts() {
     invalidatePlan('vm');
     const n = S.vm.sel.size;
     const selected = S.vm.rows.filter(r => S.vm.sel.has(r.id));
+    const order = new Map(selected.map((row, i) => [row.id, i + 1]));
+    for (const [id, label] of orderLabels) label.textContent = order.has(id) ? String(order.get(id)) : '';
     $('vm-selection-summary').textContent = 'Đã chọn ' + n + ' VM · ' + selected.reduce((a,r)=>a+(r.volumes || []).length,0) + ' volume · ' + selected.reduce((a,r)=>a+(r.volumes || []).reduce((b,v)=>b+Number(v.size || 0),0),0) + ' GB';
     $('vm-next').setAttribute('aria-disabled', String(!n));
     $('vm-selected').textContent = String(n);
@@ -1073,6 +1096,7 @@
     if (S.planning || !batch || (batch.uiFingerprint && batch.uiFingerprint !== selectionFingerprint(batch.kind))) return;
     S.confirm = Object.assign({ back }, batch);
     if (batch.kind === 'rollback') return openRollbackDialog();
+    clear($('cf-alerts')).appendChild(alertFields('cf', S.session.recipients));
     renderConfirm();
     location.hash = '#confirm';
   }
@@ -1171,9 +1195,11 @@
     const b = S.confirm;
     if (!b || !confirmationMatches(b, $('cf-typed').value) || !warningsAccepted() || (b.uiFingerprint && b.uiFingerprint !== selectionFingerprint(b.kind))) return;
     const typed = $('cf-typed').value;
-    const r = await api('POST', '/api/batches/' + b.id + '/run', { typed, confirm_token: b.token,
+    const r = await api('POST', '/api/batches/' + b.id + '/run', { typed, confirm_token: b.token, recipients: recipients('cf'),
       continue_on_error: b.kind !== 'rollback' && !$('cf-stop').checked });
     if (r.status === 202) {
+      S.session.recipients = r.data.recipients;
+      clear($('cf-alerts'));
       if (S.rollbackDialog) closeDialog();
       clearInterval(S.tick);
       flash('Đợt ' + b.id + ' đã bắt đầu: ' + (r.data.jobs || []).length + ' job.', 'okm');
@@ -1909,6 +1935,7 @@
     }
     const typed = el('input',{type:'text','aria-label':'Tên hoặc ID đầy đủ để rollback',autocomplete:'off'});
     const ack = el('input',{type:'checkbox'});
+    const error = el('div',{class:'red',role:'alert'});
     const expiry = el('p',{class:'hint',role:'status'});
     S.rollbackFields = {typed,ack,expiry};
     content.append(el('p',{class:'red',text:'Sẽ xóa: ' + counts.join(' · ')}),ids,
@@ -1918,16 +1945,19 @@
       el('p',{text:'Nguồn hiện tại: ' + (o.source_status === 'GONE' ? 'không tìm thấy (đã xóa, hoặc credentials/scope/endpoint nguồn không thấy)' : o.source_status == null ? 'không đọc được' + (o.source_error ? ' (' + o.source_error + ')' : '') : o.source_status)}),
       el('p',{text:'Đích hiện tại: ' + (o.dst_server_status === 'GONE' ? 'đã xóa' : o.dst_server_status != null ? o.dst_server_status : (scope.server || o.dst_error) ? 'không đọc được' : 'không có server đích ghi nhận')}),
       el('label',{class:'warning-ack'},ack,el('span',{text:'Tôi chấp nhận RPO: dữ liệu ghi ở đích từ ' + fmtTime(o.t_stop) + ' sẽ mất.'})),
-      el('label',{class:'lbl'},'Gõ tên ' + b.names[0] + ' hoặc ID đầy đủ ' + (b.rule.ids || b.rule.alt || []).join(', '),typed),expiry);
+      el('label',{class:'lbl'},'Gõ tên ' + b.names[0] + ' hoặc ID đầy đủ ' + (b.rule.ids || b.rule.alt || []).join(', '),typed),
+      alertFields('rb', S.session.recipients), error, expiry);
     dialog('Rollback ' + b.names[0], content, async()=>{
       if (!rollbackMatches(b)) return false;
-      const r = await api('POST','/api/batches/' + b.id + '/run',{typed:typed.value,confirm_token:b.token,continue_on_error:false});
+      const r = await api('POST','/api/batches/' + b.id + '/run',{typed:typed.value,confirm_token:b.token,continue_on_error:false,recipients:recipients('rb')});
       if (r.status !== 202) {
-        flash('Không rollback: ' + err(r));
+        error.textContent = 'Không rollback: ' + err(r);
+        if (r.status === 409) flash(error.textContent);
         if (r.status === 409) { closeDialog(); return false; }
         if (r.status === 423) refreshJobs();
         return false;
       }
+      S.session.recipients = r.data.recipients;
       S.watch=(r.data.jobs || [])[0] || null; S.watchPinned=false;
       closeDialog();
       location.hash='#running';
@@ -1960,7 +1990,7 @@
   }
   function closeDialog() {
     $('action-dialog').close?.();
-    if (S.rollbackDialog) { clearInterval(S.tick); S.confirm=null; S.rollbackDialog=false; S.rollbackFields=null; }
+    if (S.rollbackDialog) { clear($('dialog-body')); clearInterval(S.tick); S.confirm=null; S.rollbackDialog=false; S.rollbackFields=null; }
     S.dialogAction=null;
     const back = S.dialogReturn; S.dialogReturn = null;
     const heading = $('screen-' + S.screen)?.querySelector?.('h1, h2');

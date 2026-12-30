@@ -82,12 +82,12 @@
       <h2 id="vm-table-title">Instance (0)</h2>
       <input aria-label="Tìm instance" type="search" id="vm-search" placeholder="tìm nhanh: tên, ID, IP, host">
       <button type="button" class="btn small" id="vm-paste">Dán danh sách</button><span class="hint" id="vm-shown">lọc ngay trên trình duyệt, không gọi lại CLI</span>
-      <span class="hint push">đã chọn <strong id="vm-selected">0</strong></span>
+      <span class="hint push">Chạy từ trên xuống · đã chọn <strong id="vm-selected">0</strong></span>
       <button type="button" id="vm-select-shown" class="btn small">Chọn hết đang hiện</button>
       <button type="button" id="vm-select-none" class="btn small">Bỏ chọn</button>
     </div>
     <div class="scroll"><table id="vm-table">
-      <thead><tr><th aria-label="Chọn"></th><th>Tên</th><th>ID</th><th>Project nguồn → đích</th><th>Trạng thái</th><th>Boot</th><th>Volume</th><th>IP (--ip theo dòng)</th><th>Flavor</th><th>Host / AZ</th><th>Plan</th><th></th></tr></thead>
+      <thead><tr><th title="Chạy từ trên xuống theo bảng">Thứ tự</th><th>Tên</th><th>ID</th><th>Project nguồn → đích</th><th>Trạng thái</th><th>Boot</th><th>Volume</th><th>IP (--ip theo dòng)</th><th>Flavor</th><th>Host / AZ</th><th>Plan</th><th></th></tr></thead>
       <tbody id="vm-rows"></tbody>
     </table></div>
   </div>
@@ -206,6 +206,7 @@
       <h2>Điều gì sẽ xảy ra</h2>
       <ul class="plain" id="cf-what"></ul>
       <label id="cf-stop-wrap"><input type="checkbox" id="cf-stop" checked> dừng đợt nếu một con FAIL (bỏ tick = <span class="mono">--continue-on-error</span>)</label>
+      <div id="cf-alerts"></div>
       <div id="cf-warnings" class="checks"></div><h2 id="cf-type-title">Xác nhận</h2>
       <label class="lbl" id="cf-type-label" for="cf-typed">Gõ đúng số VM trong đợt</label>
       <textarea id="cf-typed" class="bigtype mono" rows="2" autocomplete="off"></textarea>

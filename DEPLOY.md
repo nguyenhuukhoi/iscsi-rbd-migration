@@ -350,6 +350,40 @@ systemctl show migui-runner -p DeviceAllow -p DevicePolicy   # DeviceAllow rỗn
 systemctl cat migui-runner | grep -E '^(ProtectClock|DeviceAllow|DevicePolicy|PrivateDevices)='   # không dòng nào
 ```
 
+### Email và Telegram
+
+Chỉ áp dụng cho job qua web UI. Tạo file riêng `/etc/migui/alerts.json` trên runner, chủ sở hữu root, quyền `0600`. Lưu bí mật ngoài source, ngoài `migrate.conf` và ngoài argv. Mẫu cấu hình dùng dữ liệu giả.
+
+```json
+{
+  "smtp": {
+    "host": "smtp.example.org",
+    "port": 587,
+    "security": "starttls",
+    "from": "migration@example.org",
+    "user": "migration@example.org",
+    "password": "REPLACE_ME"
+  },
+  "telegram_token": "123456789:REPLACE_ME",
+  "telegram_proxy": "http://proxy.example.org:80",
+  "admin": {
+    "emails": ["admin@example.org"],
+    "chats": ["-1001234567890"]
+  }
+}
+```
+
+- `admin` nhận từng lỗi Plan. Để trống danh sách tương ứng nếu tắt một kênh. Người nhận của migrate và rollback nhập riêng tại Xác nhận. Phải dùng Chat ID dạng chuỗi số, giữ dấu âm của nhóm.
+- Bỏ `smtp` nếu chỉ dùng Telegram. SMTP hỗ trợ `starttls` (587), `ssl` (465) và `plain` (25, chỉ dùng relay nội bộ tin cậy, bỏ user và password). Để giả lập, trỏ tới SMTP thử nghiệm trên loopback. Proxy HTTP chỉ dùng cho Telegram, qua CONNECT tới `api.telegram.org:443`. Bỏ `telegram_proxy` nếu kết nối trực tiếp. Bỏ cả hai khóa Telegram nếu chỉ dùng email.
+- Trong `systemctl edit migui-runner`, thêm cấu hình dưới đây. Khi runner rảnh, restart `migui-runner` để nạp file. Không đặt biến này nếu không dùng tính năng.
+
+```ini
+[Service]
+Environment=MIGUI_ALERTS_FILE=/etc/migui/alerts.json
+```
+
+Kiểm tra bằng `python3 -I tests/ui/alerts_test.py .` từ thư mục repo trên Linux. Test dùng SMTP loopback và Telegram giả. Runner gửi bất đồng bộ theo hàng đợi trong RAM, không thử lại. Restart có thể làm mất tin chờ. Tra audit theo `alert-failed` hoặc `alert-dropped`. Lỗi gửi không đổi kết quả job. Hook sau đây vẫn hoạt động độc lập.
+
 ### Hook thông báo
 
 Tạo executable root-owned `/opt/mig/notify` theo tích hợp nội bộ. Hook nhận env MIG_EVENT/MIG_JOB/MIG_STATE/MIG_BATCH/MIG_NAME/MIG_RC/MIG_OPERATOR; không tự gửi notification khi chưa cấu hình. Hook không chứa secret trong argv. Cấu hình bằng `systemctl edit migui-runner`:

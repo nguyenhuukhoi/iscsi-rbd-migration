@@ -219,6 +219,8 @@ def plan_lines(ident):
 
 
 def read_only():
+    if ARGS[0] == "plan" and CONTROL.get("plan_fail") == ARGS[1]:
+        return 1
     if ARGS[0] == "plan" and CONTROL.get("plan_delay"):
         REAL_SLEEP(float(CONTROL["plan_delay"]))
     r = inproc_app(ARGS)
