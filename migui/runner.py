@@ -82,7 +82,7 @@ LEVELS = (("  OK    ", "OK"), ("  WARN  ", "WARN"), ("  FAIL  ", "FAIL"), ("  IN
 # The CLI's own option lists and help, read once at start (6.1: "never hardcoded in two places").
 # A7, B1, C5: also the host lock file, the conf and map paths, and the secret values of both openrcs (root to root over
 # a pipe, kept in memory only: what scrub() replaces in every line that leaves the runner).
-PROBE = ("import json, sys\n"
+PROBE = ("import json, os, sys\n"
          "sys.path[:0] = sys.argv[1:]\n"
          "from migratetool import __version__, cli, options\n"
          "meta = {'flags': list(options.FLAG_OPTS), 'values': list(options.VALUE_OPTS),\n"
@@ -92,6 +92,11 @@ PROBE = ("import json, sys\n"
          "    cfg = config.load()\n"
          "    meta.update(lock=cfg.MIG_LOCK, conf=cfg.conf_path, project_map=cfg.PROJECT_MAP_FILE,\n"
          "                flavor_map=cfg.FLAVOR_MAP_FILE, secrets=sorted(jsonout.secret_values(cfg)))\n"
+         "    if os.path.isfile(cfg.conf_path):\n"
+         "        meta['alerts'] = {k: v for k, (v, exp) in config.parse_conf_file(cfg.conf_path).items()\n"
+         "                          if k.startswith('MIG_ALERT_') or k == 'ALERT_MAP_FILE'}\n"
+         "    if 'ALERT_MAP_FILE' in os.environ:\n"
+         "        meta.setdefault('alerts', {})['ALERT_MAP_FILE'] = os.environ['ALERT_MAP_FILE']\n"
          "except Exception as e:\n"
          "    meta['probe_error'] = type(e).__name__\n"
          "print(json.dumps(meta))\n")
@@ -319,11 +324,10 @@ class Runner:
         self.known = {}
         self.plans_running = set()
         self.audit = Audit(cfg.audit, "runner")
-        self.alerts = Alerts(self.audit)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("OS_")}
         self.env.setdefault("LANG", "C.UTF-8")
         self.env["PYTHONUNBUFFERED"] = "1"
-        self.cli = self.probe()
+        self.cli = self.probe(startup=True)
         self.cli_opts = set(self.cli["flags"]) | set(self.cli["values"])
         # A7: the lock migrate itself takes (MIG_LOCK), unless --lock names another file (then both are taken by
         # nobody else: migrate refuses a MIG_LOCK_FD that is not its MIG_LOCK, so the runner passes MIG_LOCK too).
@@ -332,7 +336,7 @@ class Runner:
         self.load_records()
 
     # --- start -------------------------------------------------------------------------------------------------
-    def probe(self):
+    def probe(self, startup=False):
         argv = [self.cfg.cli_python, "-I", "-c", PROBE] + list(self.cfg.cli_path)
         res = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=60, env=self.env)
         try:
@@ -341,13 +345,22 @@ class Runner:
             raise SystemExit("migui-runner: cannot read the CLI's options with %s (rc %d): %s"
                              % (self.cfg.cli_python, res.returncode, res.stderr.decode("utf-8", "replace")[-300:]))
         from .common import SPECS
+        settings = meta.pop("alerts", {})
+        if startup:
+            if (settings.get("MIG_ALERT_SMTP_PASSWORD") or settings.get("MIG_ALERT_TELEGRAM_TOKEN")) and (
+                    os.stat(meta["conf"]).st_mode & 0o077):
+                raise SystemExit("migui-runner: migrate.conf with MIG_ALERT_ settings requires mode 0600")
+            self.alerts = Alerts(self.audit, settings)
         common.SECRETS.clear()
+        common.SECRETS.update(settings[k] for k in ("MIG_ALERT_SMTP_PASSWORD", "MIG_ALERT_TELEGRAM_TOKEN")
+                              if settings.get(k))
         common.SECRETS.update(s for s in meta.pop("secrets", None) or [] if isinstance(s, str) and s)
         missing = sorted({opt for spec in SPECS.values() for _k, opt, _t, _a in spec}
                          - set(meta["flags"]) - set(meta["values"]))
         if missing:
             raise SystemExit("migui-runner: the installed migrate %s lacks %s: install the matching version"
                              % (meta.get("version"), " ".join(missing)))
+        meta["alert_map"] = self.alerts.cfg["map"]
         return meta
 
     def load_records(self):
@@ -639,7 +652,7 @@ class Runner:
         for (ident, ip), info, row in zip(items, known, rows):
             if row.get("result") == "PLAN-FAIL":
                 self.alerts.send(self.alerts.admin, "Dry run failed", kind, info.get("name") or ident,
-                                 ident, operator)
+                                 ident, operator, source=(info.get("project") or {}).get("src"))
             if row.get("result") not in ("PLAN-OK", "READY"):
                 continue
             by_name = by_name or needs_name(kind, row.get("effective"), options, ip)  # D2
@@ -777,10 +790,9 @@ class Runner:
 
     # --- 1.0.0 helpers ---------------------------------------------------------------------------------------------
     def conf_digest(self):
-        """C5: sha256 over migrate.conf, PROJECT_MAP_FILE and FLAVOR_MAP_FILE (paths from the CLI probe; a missing file
-        counts as its name only). A plan and its run must see the same three files."""
+        """C5: the configuration and map files must match between Plan and Confirm."""
         h = hashlib.sha256()
-        for key in ("conf", "project_map", "flavor_map"):
+        for key in ("conf", "project_map", "flavor_map", "alert_map"):
             path = self.cli.get(key) or ""
             h.update(("%s=%s\n" % (key, path)).encode("utf-8"))
             if path:
@@ -865,6 +877,7 @@ class Runner:
     def new_batch(self, session, kind, jobs, rule, operator, conf=None, fingerprint=None, impact=None, conf_digest=None):
         b = Batch(secrets.token_hex(8), session, kind, jobs, rule, conf if conf is not None else self.inv_conf,
                   self.cfg.confirm_ttl, operator, fingerprint, impact, conf_digest)
+        b.alert_map = self.alerts.read_map()
         for j in jobs:
             j.batch = b.id
         with self.mu:
@@ -1015,7 +1028,7 @@ class Runner:
                 del self.batches[bid]  # C5: the plan was made with another migrate.conf or map
                 self.audit("rejected", session=session, batch=bid, why="configuration changed since the plan",
                            operator=operator)
-                raise Reject(409, "migrate.conf, PROJECT_MAP_FILE or FLAVOR_MAP_FILE changed since the plan: plan again")
+                raise Reject(409, "migrate.conf, PROJECT_MAP_FILE, FLAVOR_MAP_FILE or ALERT_MAP_FILE changed since the plan: plan again")
             lockfd = self.try_lock()
             if lockfd is None:
                 raise Reject(423, "another migrate, volume or rollback runs on this host (lock %s): one at a time" % self.lock_path)
@@ -1105,8 +1118,10 @@ class Runner:
 
     def job_alert(self, b, j, status):
         action = "Rollback" if j.kind == "rollback" else "Migrate"
-        self.alerts.send(b.recipients, action + " " + status, j.kind, j.name, j.ident, j.operator,
-                         job=j.id, rc=j.rc)
+        source = (j.projects or {}).get("src")
+        targets = self.alerts.resolve(source, b.recipients, b.alert_map)
+        self.alerts.send(targets, action + " " + status, j.kind, j.name, j.ident, j.operator,
+                         job=j.id, rc=j.rc, source=source)
 
     def run_job(self, b, j):
         j.state, j.t_start = "RUNNING", utc()

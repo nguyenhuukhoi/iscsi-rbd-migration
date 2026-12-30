@@ -12,6 +12,7 @@ sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), sys.argv[1]]
 import harness as H
 from harness import VM1, VM2, ok
 from migui.alerts import Alerts
+from migratetool.config import parse_conf_file
 
 messages = []
 
@@ -40,15 +41,24 @@ def run(s, batch, targets):
         "typed": batch["names"][0], "confirm_token": batch["token"], "recipients": targets})
 
 
-with socketserver.TCPServer(("127.0.0.1", 0), Sink) as server, tempfile.NamedTemporaryFile(mode="w") as f:
+with socketserver.TCPServer(("127.0.0.1", 0), Sink) as server, tempfile.NamedTemporaryFile(mode="w") as mapping, \
+        tempfile.NamedTemporaryFile(mode="w", suffix=".conf") as f:
+    mapping.write("# source emails chats\nadmin source@example.org - # use default chats\nother other@example.org -\n")
+    mapping.flush()
     threading.Thread(target=server.serve_forever, daemon=True).start()
     admin = "admin@example.org"
     targets = {"emails": ["ops@example.org", "dev@example.org"], "chats": []}
-    json.dump({"smtp": {"host": "127.0.0.1", "port": server.server_address[1], "security": "plain",
-                        "from": "sender@example.org"}, "admin": {"emails": [admin]},
-               "telegram_proxy": "http://proxy.example.org:80"}, f)
+    f.write(f"""MIG_ALERT_SMTP_RELAY=127.0.0.1
+MIG_ALERT_SMTP_PORT={server.server_address[1]}
+MIG_ALERT_SMTP_SECURITY=plain
+MIG_ALERT_EMAIL_FROM=sender@example.org
+MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
+MIG_ALERT_ADMIN_EMAILS={admin}
+MIG_ALERT_DEFAULT_EMAILS=fallback@example.org
+ALERT_MAP_FILE='{mapping.name}'
+""")
     f.flush()
-    os.environ["MIGUI_ALERTS_FILE"] = f.name
+    os.environ["MIG_CONF"] = f.name
     s = H.Stack(control={"plan_fail": VM2})
     try:
         s.ready()
@@ -72,23 +82,36 @@ with socketserver.TCPServer(("127.0.0.1", 0), Sink) as server, tempfile.NamedTem
         batch = s.plan([VM2], {"az": "AZ1"}).json["batch"]
         job = s.wait_job(s.run_batch(batch, batch["names"][0]).json["jobs"][0])
         s.wait_idle()
-        expected = [(admin, "[migui] Dry run failed")]
-        expected += [(to, "[migui] Migrate " + event) for event in ("started", "complete") for to in targets["emails"]]
-        expected += [(admin, "[migui] Dry run failed")]
-        expected += [("other@example.org", "[migui] " + event) for event in
+        expected = [(admin, "[migrate] Dry run failed")]
+        expected += [(to, "[migrate] Migrate " + event) for event in ("started", "complete") for to in targets["emails"]]
+        expected += [(admin, "[migrate] Dry run failed")]
+        expected += [("other@example.org", "[migrate] " + event) for event in
                      ("Rollback started", "Rollback complete", "Migrate started", "Migrate failed")]
         s.wait(lambda: len(messages) >= len(expected), "SMTP deliveries", secs=8)
         ok("Dry-run errors only to admin, migrate/rollback only to confirmed recipients",
            messages == expected and job["state"] == "FAIL", messages)
         s.control({})
+        stale = s.plan([VM1], {"az": "AZ1"}).json["batch"]
+        mapping.write("# changed since plan\n")
+        mapping.flush()
+        ok("Changing the alert map invalidates a planned batch", run(s, stale, {}).status == 409)
         cleared = s.plan([VM1], {"az": "AZ1"}).json["batch"]
         res = run(s, cleared, {})
         s.wait_job(res.json["jobs"][0])
         s.wait_idle()
-        ok("Clearing recipients disables both channels", not any(s.get("/api/session").json["recipients"].values())
+        expected += [("source@example.org", "[migrate] Migrate " + event) for event in ("started", "complete")]
+        s.wait(lambda: len(messages) >= len(expected), "source project messages", secs=5)
+        ok("Clearing recipients re-enables source mapping without saving resolved addresses", not any(s.get("/api/session").json["recipients"].values())
            and messages == expected)
         rb = s.post("/api/rollback", {"ident": VM1}).json["batch"]
-        s.wait_job(run(s, rb, targets).json["jobs"][0])
+        s.wait_job(run(s, rb, {}).json["jobs"][0])
+        s.wait_idle()
+        expected += [("source@example.org", "[migrate] Rollback " + event) for event in ("started", "complete")]
+        s.wait(lambda: len(messages) >= len(expected), "rollback source project messages", secs=5)
+        ok("Rollback uses original source project", messages == expected, messages)
+        s.control({"mode": "fail", "steps": 2})
+        b = s.plan([VM1], {"az": "AZ1"}).json["batch"]
+        s.wait_job(run(s, b, targets).json["jobs"][0])
         s.wait_idle()
         s.login()
         ok("New session forgets recipients", not any(s.get("/api/session").json["recipients"].values()))
@@ -97,8 +120,27 @@ with socketserver.TCPServer(("127.0.0.1", 0), Sink) as server, tempfile.NamedTem
         server.shutdown()
 
     with patch("migui.alerts.http.client.HTTPSConnection") as https:
-        transport = Alerts(lambda *a, **kw: None)
-        transport.cfg["telegram_token"] = "123:dummy"
+        settings = {k: v for k, (v, _) in parse_conf_file(f.name).items()}
+        settings.update(MIG_ALERT_TELEGRAM_TOKEN="123:dummy", MIG_ALERT_DEFAULT_CHATS="-200")
+        mapping.seek(0)
+        mapping.truncate()
+        mapping.write("admin source@example.org -400\nother other@example.org -\n")
+        mapping.flush()
+        transport = Alerts(lambda *a, **kw: None, settings)
+        projects = transport.read_map()
+        ok("Mixed sources and independent per-channel overrides",
+           transport.resolve("admin", targets, projects) == {"emails": targets["emails"], "chats": ["-400"]} and
+           transport.resolve("other", {"chats": ["111"]}, projects) == {"emails": ["other@example.org"], "chats": ["111"]} and
+           transport.resolve("missing", {}, projects) == {"emails": ["fallback@example.org"], "chats": ["-200"]})
+        from migui.common import Reject
+        mapping.write("admin duplicate@example.org -\n")
+        mapping.flush()
+        try:
+            transport.read_map()
+        except Reject as exc:
+            ok("Duplicate source rejected without exposing addresses", "duplicate@example.org" not in str(exc))
+        else:
+            ok("Duplicate source rejected", False)
         chat = transport.recipients({"chats": ["-100123", "456", "456"]})
         conn = https.return_value
         conn.getresponse.return_value.status = 200

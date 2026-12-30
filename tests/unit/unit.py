@@ -65,6 +65,14 @@ for bad, label in (('RBD_POOL="$OTHER"\n', "$-expansion refused"), ("source /etc
 c = conf_of("RBD_POOL='$literal'\n")
 ok("$ inside single quotes is literal", c.RBD_POOL == "$literal")
 
+c = conf_of("export MIG_ALERT_TELEGRAM_TOKEN=example-secret\n")
+ok("alert credentials do not enter child environments", "MIG_ALERT_TELEGRAM_TOKEN" not in c.exported)
+try:
+    conf_of("MIG_ALERT_SMTP_PASSWORD='example-secret\n")
+    ok("bad alert syntax rejected", False)
+except Die as e:
+    ok("alert syntax errors omit credential values", "line 1" in str(e) and "example-secret" not in str(e))
+
 # --- selector parser (P4) -------------------------------------------------------------------------
 from migratetool import selector  # noqa: E402
 

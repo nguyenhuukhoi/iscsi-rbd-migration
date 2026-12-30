@@ -64,6 +64,30 @@
 #     web-legacy    web
 # Mặc định: rỗng (project đích cùng tên)
 #PROJECT_MAP_FILE=/opt/mig/project-map.conf
+
+# ---- Thông báo UI (xem DEPLOY.md) --------------------------------------------------------------
+# PLAN-FAIL gửi ADMIN. Migrate và rollback tra từng kênh theo thứ tự
+# Xác nhận > project nguồn trong ALERT_MAP_FILE > DEFAULT. Không export bí mật.
+# Bỏ phần SMTP_USER/PASSWORD cho relay nội bộ không xác thực. Không dùng plain với mật khẩu.
+#MIG_ALERT_SMTP_RELAY=smtp.example.org
+#MIG_ALERT_SMTP_PORT=587
+#MIG_ALERT_SMTP_SECURITY=starttls
+#MIG_ALERT_EMAIL_FROM=migration@example.org
+#MIG_ALERT_SMTP_USER=migration@example.org
+#MIG_ALERT_SMTP_PASSWORD='REPLACE_ME'
+#MIG_ALERT_TELEGRAM_TOKEN='123456789:REPLACE_ME'
+#MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
+#MIG_ALERT_ADMIN_EMAILS=admin@example.org,oncall@example.org
+#MIG_ALERT_ADMIN_CHATS=-1001234567890,123456789
+#MIG_ALERT_DEFAULT_EMAILS=ops@example.org
+#MIG_ALERT_DEFAULT_CHATS=-1002222222222
+#ALERT_MAP_FILE=/opt/mig/alert-map.conf
+# Ví dụ /opt/mig/alert-map.conf (ba cột, dùng - nếu lấy mặc định của kênh)
+#   # source-project  emails                              chat-ids
+#   finance           ops@example.org,finance@example.org -1001234567890,123456789
+#   web-legacy        web@example.org                     -
+#   analytics         -                                   -1003333333333
+
 # (v5) File map flavor nguồn -> đích. Chỉ dùng khi chạy với --flavor-fallback (gõ tay, hoặc đặt trong
 # MIG_DEFAULT_OPTS), và chỉ khi đích KHÔNG có flavor cùng tên với nguồn. Có cùng tên thì dùng luôn,
 # không tra map; --flavor gõ tay luôn thắng.

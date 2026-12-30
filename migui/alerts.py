@@ -1,7 +1,6 @@
 """Optional runner-only notification transports. Never log addresses, URLs or message bodies."""
 import http.client
 import json
-import os
 import queue
 import re
 import smtplib
@@ -13,40 +12,53 @@ from urllib.parse import urlsplit
 from .common import Reject, check_recipients, utc
 
 
+def parse_settings(settings):
+    """Values already parsed by migratetool.config.parse_conf_file, held only by the runner."""
+    values = dict(settings)
+
+    def take(key, default=""):
+        return values.pop("MIG_ALERT_" + key, "") or default
+
+    cfg = {"telegram_token": take("TELEGRAM_TOKEN"), "telegram_proxy": take("TELEGRAM_PROXY")}
+    host = take("SMTP_RELAY")
+    sender = take("EMAIL_FROM")
+    if host or sender:
+        check_recipients({"emails": [sender]})
+        mode = take("SMTP_SECURITY", "starttls")
+        if not host or mode not in ("ssl", "starttls", "plain"):
+            raise ValueError("invalid MIG_ALERT_SMTP_RELAY or MIG_ALERT_SMTP_SECURITY")
+        port = int(take("SMTP_PORT", {"ssl": 465, "starttls": 587, "plain": 25}[mode]))
+        if not 1 <= port <= 65535:
+            raise ValueError("invalid MIG_ALERT_SMTP_PORT")
+        user, password = take("SMTP_USER"), take("SMTP_PASSWORD")
+        if bool(user) != bool(password) or (user and mode == "plain"):
+            raise ValueError("SMTP login requires both user and password, and TLS")
+        cfg["smtp"] = {"host": host, "port": port, "from": sender, "security": mode,
+                       "user": user, "password": password}
+    if cfg["telegram_token"] and not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", cfg["telegram_token"]):
+        raise ValueError("invalid Telegram bot token")
+    for group in ("admin", "default"):
+        cfg[group] = {k: re.findall(r"[^,;\s]+", take(group.upper() + "_" + k.upper()))
+                      for k in ("emails", "chats")}
+    cfg["map"] = values.pop("ALERT_MAP_FILE", "")
+    if values:
+        raise ValueError("unknown or unused MIG_ALERT_ option: " + ", ".join(sorted(values)))
+    return cfg
+
+
 class Alerts:
-    def __init__(self, audit):
+    def __init__(self, audit, settings):
         self.audit = audit
-        self.cfg = {}
-        path = os.environ.get("MIGUI_ALERTS_FILE")
-        if path:
-            with open(path, encoding="utf-8") as f:
-                if os.fstat(f.fileno()).st_mode & 0o077:
-                    raise ValueError("MIGUI_ALERTS_FILE must be private (0600)")
-                self.cfg = json.load(f)
-            if not isinstance(self.cfg, dict) or set(self.cfg) - {"smtp", "telegram_token", "telegram_proxy", "admin"}:
-                raise ValueError("invalid MIGUI_ALERTS_FILE keys")
-            smtp = self.cfg.get("smtp")
-            if smtp:
-                check_recipients({"emails": [smtp["from"]]})
-                if not smtp.get("host") or smtp.get("security", "starttls") not in ("ssl", "starttls", "plain"):
-                    raise ValueError("invalid SMTP host or security")
-                if not 1 <= int(smtp.get("port", 587)) <= 65535:
-                    raise ValueError("invalid SMTP port")
-                if bool(smtp.get("user")) != bool(smtp.get("password")):
-                    raise ValueError("configure both SMTP user and password")
-                if smtp.get("security") == "plain" and (smtp.get("user") or smtp.get("password")):
-                    raise ValueError("SMTP authentication requires TLS")
-            token = self.cfg.get("telegram_token")
-            if token and not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token):
-                raise ValueError("invalid Telegram bot token")
+        self.cfg = parse_settings(settings)
         self.proxy = urlsplit(self.cfg.get("telegram_proxy", ""))
         if self.proxy.geturl() and (self.proxy.scheme != "http" or not self.proxy.hostname or
                                     self.proxy.username or self.proxy.path not in ("", "/") or
                                     self.proxy.query or self.proxy.fragment or self.proxy.port == 0):
             raise ValueError("telegram_proxy must be http://host:port")
         self.admin = self.recipients(self.cfg.get("admin", {}))
+        self.defaults = self.recipients(self.cfg.get("default", {}))
         self.pending = queue.Queue(maxsize=1024)
-        if self.cfg:
+        if self.cfg.get("smtp") or self.cfg["telegram_token"]:
             threading.Thread(target=self._worker, name="migui-alerts", daemon=True).start()
 
     def recipients(self, data):
@@ -57,12 +69,44 @@ class Alerts:
             raise Reject(400, "Runner chưa cấu hình Telegram. Xóa Chat ID hoặc cấu hình bot.")
         return targets
 
-    def send(self, targets, event, kind, name, ident, operator, job=None, rc=None):
+    def read_map(self):
+        """Same whitespace/comment rules as PROJECT_MAP_FILE. Never log a recipient."""
+        projects = {}
+        if self.cfg["map"]:
+            try:
+                with open(self.cfg["map"], encoding="utf-8") as f:
+                    for num, line in enumerate(f, 1):
+                        fields = line.split("#", 1)[0].split()
+                        if not fields:
+                            continue
+                        if len(fields) != 3 or fields[0] in projects:
+                            raise Reject(400, "ALERT_MAP_FILE line %d: expected a unique source, emails, chats" % num)
+                        project, emails, chats = fields
+                        try:
+                            projects[project] = self.recipients({
+                                "emails": emails.split(",") if emails != "-" else [],
+                                "chats": chats.split(",") if chats != "-" else [],
+                            })
+                        except Reject as exc:
+                            raise Reject(400, "ALERT_MAP_FILE line %d: %s" % (num, exc.message)) from None
+            except (OSError, UnicodeError):
+                raise Reject(400, "Cannot read ALERT_MAP_FILE") from None
+        return projects
+
+    def resolve(self, source, overrides, projects):
+        """Resolve each channel independently, once per source, never by destination."""
+        mapped = projects.get(source, {})
+        return {key: overrides.get(key) or mapped.get(key) or fallback
+                for key, fallback in self.defaults.items()}
+
+    def send(self, targets, event, kind, name, ident, operator, job=None, rc=None, source=None):
         if not any(targets.values()):
             return
-        title = "[migui] " + event
+        title = "[migrate] " + event
         body = "%s\n%s: %s\nID: %s\nOperator: %s\n%s" % (
             title, kind, " ".join(str(name).split())[:180], ident, operator, utc())
+        if source:
+            body += "\nSource project: " + str(source)
         if job:
             body += "\nJob: " + job
         if rc is not None:

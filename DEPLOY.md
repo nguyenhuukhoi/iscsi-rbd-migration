@@ -352,35 +352,41 @@ systemctl cat migui-runner | grep -E '^(ProtectClock|DeviceAllow|DevicePolicy|Pr
 
 ### Email và Telegram
 
-Chỉ áp dụng cho job qua web UI. Tạo file riêng `/etc/migui/alerts.json` trên runner, chủ sở hữu root, quyền `0600`. Lưu bí mật ngoài source, ngoài `migrate.conf` và ngoài argv. Mẫu cấu hình dùng dữ liệu giả.
+Cấu hình trên runner trong `/opt/mig/migrate.conf` hoặc file `MIG_CONF` chỉ định. Giữ nguyên các thông số migration, thêm các dòng cần dùng, không dùng `export`. File chứa bí mật phải thuộc root và có quyền `0600`. Ví dụ cho web UI dùng dữ liệu giả.
 
-```json
-{
-  "smtp": {
-    "host": "smtp.example.org",
-    "port": 587,
-    "security": "starttls",
-    "from": "migration@example.org",
-    "user": "migration@example.org",
-    "password": "REPLACE_ME"
-  },
-  "telegram_token": "123456789:REPLACE_ME",
-  "telegram_proxy": "http://proxy.example.org:80",
-  "admin": {
-    "emails": ["admin@example.org"],
-    "chats": ["-1001234567890"]
-  }
-}
+```bash
+MIG_ALERT_SMTP_RELAY=smtp.example.org
+MIG_ALERT_SMTP_PORT=587
+MIG_ALERT_SMTP_SECURITY=starttls
+MIG_ALERT_EMAIL_FROM=migration@example.org
+MIG_ALERT_SMTP_USER=migration@example.org
+MIG_ALERT_SMTP_PASSWORD='REPLACE_ME'
+MIG_ALERT_TELEGRAM_TOKEN='123456789:REPLACE_ME'
+MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
+MIG_ALERT_ADMIN_EMAILS=admin@example.org,oncall@example.org
+MIG_ALERT_ADMIN_CHATS=-1001234567890,123456789
+MIG_ALERT_DEFAULT_EMAILS=ops@example.org
+MIG_ALERT_DEFAULT_CHATS=-1002222222222
+ALERT_MAP_FILE=/opt/mig/alert-map.conf
 ```
 
-- `admin` nhận từng lỗi Plan. Để trống danh sách tương ứng nếu tắt một kênh. Người nhận của migrate và rollback nhập riêng tại Xác nhận. Phải dùng Chat ID dạng chuỗi số, giữ dấu âm của nhóm.
-- Bỏ `smtp` nếu chỉ dùng Telegram. SMTP hỗ trợ `starttls` (587), `ssl` (465) và `plain` (25, chỉ dùng relay nội bộ tin cậy, bỏ user và password). Để giả lập, trỏ tới SMTP thử nghiệm trên loopback. Proxy HTTP chỉ dùng cho Telegram, qua CONNECT tới `api.telegram.org:443`. Bỏ `telegram_proxy` nếu kết nối trực tiếp. Bỏ cả hai khóa Telegram nếu chỉ dùng email.
-- Trong `systemctl edit migui-runner`, thêm cấu hình dưới đây. Khi runner rảnh, restart `migui-runner` để nạp file. Không đặt biến này nếu không dùng tính năng.
+- `MIG_ALERT_SMTP_RELAY` là hostname hoặc IP relay, `MIG_ALERT_EMAIL_FROM` là địa chỉ người gửi. Dùng `starttls` (587) hoặc `ssl` (465). Relay nội bộ tin cậy không đăng nhập có thể dùng `plain` (25), bỏ user và password. SMTP giả lập trong lab dùng `127.0.0.1`, cổng `18025`, `plain`.
+- `MIG_ALERT_TELEGRAM_TOKEN` là token bot. Bỏ proxy nếu truy cập trực tiếp. Proxy HTTP chỉ dùng cho Telegram, qua CONNECT tới `api.telegram.org:443`. Giữ dấu âm của Chat ID nhóm.
+- `MIG_ALERT_ADMIN_EMAILS` và `MIG_ALERT_ADMIN_CHATS` chỉ nhận `PLAN-FAIL`. Bỏ các khóa và người nhận của kênh không dùng.
+- Tiêu đề bắt đầu bằng `[migrate]`. Với từng job migrate hoặc rollback, mỗi kênh dùng danh sách nhập ở Xác nhận, nếu trống thì tra project nguồn, nếu vẫn trống thì lấy `MIG_ALERT_DEFAULT_EMAILS` hoặc `MIG_ALERT_DEFAULT_CHATS`. Kênh không có người nhận sẽ không gửi.
 
-```ini
-[Service]
-Environment=MIGUI_ALERTS_FILE=/etc/migui/alerts.json
+Tạo `/opt/mig/alert-map.conf` quyền `0600`. Mỗi project một dòng. Ba cột cách nhau bằng khoảng trắng. Dùng dấu phẩy trong một cột và dấu `-` để lấy mặc định của kênh đó. Tên project nguồn phân biệt hoa thường, trước khi đổi tên qua `PROJECT_MAP_FILE`. Bỏ `ALERT_MAP_FILE` nếu chỉ dùng mặc định.
+
+```text
+# source-project  emails                              chat-ids
+finance           ops@example.org,finance@example.org -1001234567890,123456789
+web-legacy        web@example.org                     -
+analytics         -                                   -1003333333333
 ```
+
+VM nguồn `web-legacy` chuyển sang project đích `web` sẽ gửi tới `web@example.org` và Chat ID mặc định. Nếu chỉ nhập Chat ID ở Xác nhận, email vẫn lấy từ dòng `web-legacy`. Mỗi job tra riêng, kể cả trong đợt có nhiều project. File map không đọc được, sai cột hoặc trùng project sẽ bị từ chối.
+
+Sau khi thay đổi `migrate.conf`, chờ runner rảnh rồi chạy `systemctl restart migui-runner`. Khi chỉ sửa file map, Plan lại hoặc mở lại xác nhận rollback để nạp danh sách mới.
 
 Kiểm tra bằng `python3 -I tests/ui/alerts_test.py .` từ thư mục repo trên Linux. Test dùng SMTP loopback và Telegram giả. Runner gửi bất đồng bộ theo hàng đợi trong RAM, không thử lại. Restart có thể làm mất tin chờ. Trong audit, mỗi lần SMTP hoặc Telegram chấp nhận một tin có một dòng `alert-sent`. `alert-failed` là lỗi gửi, `alert-dropped` là hàng đợi đầy. Audit chỉ ghi kênh, sự kiện, mã job nếu có và loại lỗi. Lỗi gửi không đổi kết quả job. Hook sau đây vẫn hoạt động độc lập.
 

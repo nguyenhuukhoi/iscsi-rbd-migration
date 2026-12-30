@@ -126,6 +126,7 @@ File `/opt/mig/migrate.conf`, hoặc env `MIG_CONF`, chỉ là dữ liệu `KEY=
 | `SRC_PROJECT` | Scope nguồn volume đơn/rollback | Rỗng; selector đặt theo đối tượng |
 | `DST_PROJECT` | Scope đích volume đơn/rollback | Rỗng; selector đặt theo map |
 | `PROJECT_MAP_FILE` | File map project | Rỗng: giữ tên |
+| `ALERT_MAP_FILE` | [Email và Chat ID theo project nguồn](DEPLOY.md#email-và-telegram) cho web UI | Rỗng, dùng mặc định từng kênh |
 | `FLAVOR_MAP_FILE` | File map cho `--flavor-fallback` | Rỗng |
 | `MIG_AZ` | Compute AZ | Rỗng |
 | `MIG_VOLUME_AZ` | Cinder AZ | Rỗng: theo compute AZ |

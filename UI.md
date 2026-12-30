@@ -99,9 +99,9 @@ Plan chạy tối đa 4 VM cùng lúc mặc định runner. Chỉ event plan đ�
 
 ## 6. Xác nhận
 
-Trong **Nhận thông báo**, nhập một hoặc nhiều email và Telegram Chat ID, cách nhau bằng dấu phẩy, dấu chấm phẩy hoặc khoảng trắng. Ví dụ `ops@example.org, dev@example.org` và `-1001234567890, 123456789`. Mỗi kênh tối đa 50 địa chỉ. Để trống cả hai nếu không cần nhận tin.
+Trong **Nhận thông báo**, nhập một hoặc nhiều email và Telegram Chat ID, cách nhau bằng dấu phẩy, dấu chấm phẩy hoặc khoảng trắng. Ví dụ `ops@example.org, dev@example.org` và `-1001234567890, 123456789`. Mỗi kênh tối đa 50 địa chỉ. Ô trống dùng cấu hình theo project nguồn trong `ALERT_MAP_FILE`, rồi tới mặc định trong `migrate.conf`. Ví dụ nhập riêng email sẽ giữ tuyến Telegram của từng project.
 
-- Sau khi runner nhận lệnh chạy, web nhớ danh sách cho lần xác nhận migrate và rollback kế tiếp, kể cả khi tải lại trang. Sửa để thay thế hoặc xóa để tắt. Đóng hộp thoại mà chưa chạy giữ nguyên danh sách trước. Phiên mới bắt đầu với danh sách trống.
+- Sau khi runner nhận lệnh chạy, web nhớ danh sách cho lần xác nhận migrate và rollback kế tiếp, kể cả khi tải lại trang. Sửa để thay thế hoặc xóa để dùng lại cấu hình. Đóng hộp thoại mà chưa chạy giữ nguyên danh sách trước. Phiên mới bắt đầu với danh sách trống.
 - Mỗi job báo khi bắt đầu, hoàn tất, lỗi hoặc bị hủy. Job bị bỏ qua không gửi. Đổi người nhận không ảnh hưởng đợt đã chạy.
 - Plan chỉ gửi các dòng `PLAN-FAIL` đến admin cố định trong [cấu hình runner](DEPLOY.md#email-và-telegram). Người nhận ở Xác nhận độc lập với admin.
 

@@ -72,23 +72,24 @@ def parse_conf_file(path):
             line = raw.strip()
             if not line or line.startswith("#"):
                 continue
+            display = "[MIG_ALERT_ setting redacted]" if "MIG_ALERT_" in line else raw.rstrip("\n")
             exported = False
             if line.startswith("export ") or line.startswith("export\t"):
                 exported, line = True, line[6:].lstrip()
             try:
                 tokens = shlex.split(line, comments=True, posix=True)
             except ValueError as e:
-                raise Die("%s line %d: cannot parse %r (%s)" % (path, no, raw.rstrip("\n"), e))
+                raise Die("%s line %d: cannot parse %r (%s)" % (path, no, display, e))
             if not tokens:
                 continue
             if "$" in line.split("#", 1)[0] and not _single_quoted_only(line):
                 raise Die("%s line %d: $-expansion is not supported by migrate, write the value "
-                          "literally: %s" % (path, no, raw.rstrip("\n")))
+                          "literally: %s" % (path, no, display))
             for tok in tokens:
                 m = _ASSIGN.match(tok)
                 if not m:
                     raise Die("%s line %d: only KEY=VALUE assignments are supported, got: %s"
-                              % (path, no, raw.rstrip("\n")))
+                              % (path, no, display))
                 result[m.group(1)] = (m.group(2), exported)
     return result
 
@@ -128,7 +129,7 @@ def load(environ=None):
     # Not saved from the environment by the bash loader: the file wins over the environment.
     cfg.values["SYS_PY"] = (conf["SYS_PY"][0] if "SYS_PY" in conf else env.get("SYS_PY")) \
         or "/usr/bin/python3"
-    cfg.exported = {k: v for k, (v, exp) in conf.items() if exp and k not in CONF_VARS}
+    cfg.exported = {k: v for k, (v, exp) in conf.items() if exp and k not in CONF_VARS and not k.startswith("MIG_ALERT_")}
     for var in ("MIG_CMD_TIMEOUT", "MIG_COLD_WARN_GB"):
         if not cfg.values[var].isdigit():
             raise Die("%s takes a whole number, not %r" % (var, cfg.values[var]))

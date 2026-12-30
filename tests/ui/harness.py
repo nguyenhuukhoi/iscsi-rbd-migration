@@ -94,7 +94,7 @@ class Stack:
         tmp = os.path.join(self.dir, "tmp")
         os.makedirs(tmp)
         env = dict(os.environ, MIGUI_FAKE_DIR=self.fake, TMPDIR=tmp, MIG_UNIT_WORK=tmp,
-                   MIGUI_FAKE_STATE_ROOT=self.state_root)
+                   MIGUI_FAKE_STATE_ROOT=self.state_root, MIG_CONF=os.environ.get("MIG_CONF") or os.path.join(tmp, "migrate.conf"))
         self.env = env
         p = self.passwd("add", USER, stdin=PASSWORD + "\n")
         if p.returncode != 0:
