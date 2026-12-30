@@ -382,7 +382,7 @@ Chỉ áp dụng cho job qua web UI. Tạo file riêng `/etc/migui/alerts.json` 
 Environment=MIGUI_ALERTS_FILE=/etc/migui/alerts.json
 ```
 
-Kiểm tra bằng `python3 -I tests/ui/alerts_test.py .` từ thư mục repo trên Linux. Test dùng SMTP loopback và Telegram giả. Runner gửi bất đồng bộ theo hàng đợi trong RAM, không thử lại. Restart có thể làm mất tin chờ. Tra audit theo `alert-failed` hoặc `alert-dropped`. Lỗi gửi không đổi kết quả job. Hook sau đây vẫn hoạt động độc lập.
+Kiểm tra bằng `python3 -I tests/ui/alerts_test.py .` từ thư mục repo trên Linux. Test dùng SMTP loopback và Telegram giả. Runner gửi bất đồng bộ theo hàng đợi trong RAM, không thử lại. Restart có thể làm mất tin chờ. Trong audit, mỗi lần SMTP hoặc Telegram chấp nhận một tin có một dòng `alert-sent`. `alert-failed` là lỗi gửi, `alert-dropped` là hàng đợi đầy. Audit chỉ ghi kênh, sự kiện, mã job nếu có và loại lỗi. Lỗi gửi không đổi kết quả job. Hook sau đây vẫn hoạt động độc lập.
 
 ### Hook thông báo
 

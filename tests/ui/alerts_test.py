@@ -114,5 +114,5 @@ with socketserver.TCPServer(("127.0.0.1", 0), Sink) as server, tempfile.NamedTem
         transport.send(chat, "Migrate failed", "vm", "app01", VM1, "test")
         transport.pending.join()
         ok("Delivery failure is isolated and audit omits secrets", conn.request.call_count == 4 and
-           len(audit) == 1 and "123:dummy" not in str(audit))
+           [a[0][0] for a in audit] == ["alert-failed", "alert-sent"] and "123:dummy" not in str(audit))
 sys.exit(H.total())

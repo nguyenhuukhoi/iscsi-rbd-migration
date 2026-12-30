@@ -82,6 +82,8 @@ class Alerts:
                     except Exception as exc:
                         # Exceptions can include the bot token or the recipient.
                         self.audit("alert-failed", job=job, event=title, channel=channel, error=type(exc).__name__)
+                    else:
+                        self.audit("alert-sent", job=job, event=title, channel=channel)
             self.pending.task_done()
 
     def _email(self, address, title, body):
