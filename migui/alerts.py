@@ -92,6 +92,8 @@ def delivery_log(state, attempt, address, *, project_id=None, groups=None, **res
                      subject=attempt["event"], **result)
         if attempt["channel"] == "emails":
             entry.update(source_project=attempt["source"], source_project_id=project_id, groups=groups or [])
+        if "openid_source" in attempt:
+            entry["openid_source"] = attempt["openid_source"]
         print("migui-alert " + dumps(scrub_obj(entry)), file=sys.stderr, flush=True)
     except (OSError, ValueError, RuntimeError):
         # A broken stderr stream must not interrupt the delivery worker.
@@ -201,6 +203,8 @@ class Alerts:
             route = routes[channel]
             lookup = route == "openid"
             detail = dict(context, channel=channel, route=route)
+            if lookup:
+                detail["openid_source"] = "mapping"
             if not enabled or (not targets[channel] and not lookup):
                 reason = "transport_disabled" if not enabled else "no_recipients"
                 self.audit("alert-skipped", **detail, count=0, reason=reason)

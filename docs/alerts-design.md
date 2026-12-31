@@ -57,15 +57,14 @@ Nội dung gồm sự kiện, loại, tên, ID tài nguyên, người thao tác 
 
 Runner chạy [oidc.py](../migui/oidc.py) bằng Python của venv migrate với thông tin xác thực nguồn `SRC_RC`. Phần tra cứu chỉ đọc Keystone. Đăng nhập web UI và đăng nhập liên kết của người nhận là hai việc riêng.
 
-1. Lấy `/users` với `protocol_id` và tùy chọn `idp_id`. Chỉ xét user đang bật và có email đã lưu.
-2. Với từng user, gọi `/role_assignments` với `user.id`, `scope.project.id` và `effective=true`.
-3. Chấp nhận khi bản ghi trả về khớp cả user và project, đồng thời có `links.membership` chứng minh quyền qua group. Chỉ có role trực tiếp hoặc thuộc group có quyền trên project khác đều không đủ.
-4. Lấy ID group từ `links.membership` của từng quyền phù hợp, gộp theo email và loại group trùng. Runner thử đọc tên từng group qua `/groups/{id}` trong thời gian còn lại của truy vấn. Thiếu quyền đọc tên thì dùng ID trong journal. Các group không được lưu vào audit hoặc nội dung thông báo.
-5. Loại email trùng và kiểm tra danh sách. Nếu một địa chỉ sai định dạng hoặc danh sách vượt giới hạn 50, bỏ cả danh sách và cảnh báo. Không tự chọn 50 người đầu.
+1. Đọc `/role_assignments` với `scope.project.id` và `include_names=true`. Chỉ lấy group có role gán trực tiếp trên project nguồn. Bỏ qua quyền riêng của user, quyền gán cho project khác và quyền chỉ áp dụng cho project con.
+2. Đọc IdP đang bật, protocol đã chọn và mapping tương ứng qua `/OS-FEDERATION`. Mỗi mapping chỉ đọc một lần cho mỗi lần tra. Không duyệt mapping rời chưa gắn với protocol.
+3. Đối chiếu `local[].group` bằng ID hoặc tên group kèm domain (ID hoặc tên). Trong cùng rule, lấy địa chỉ từ điều kiện `any_one_of` của `OIDC-preferred_username` hoặc `OIDC-email`. Các dòng chỉ khai báo claim để gán vào `{0}`, `{1}` không bổ sung địa chỉ.
+4. Gộp các group theo địa chỉ và loại trùng trước khi gửi. Chỉ hỗ trợ danh sách tường minh. Bỏ qua rule dùng regex, phủ định, nhiều điều kiện lọc hoặc group không xác định được. Không suy ra email từ username thiếu tên miền. Nếu danh sách email không hợp lệ hoặc vượt 50 địa chỉ, runner cảnh báo và bỏ gửi kênh email cho job.
 
-Ví dụ, rule của IdP ánh xạ email vào `local.user.email` và đưa user vào group `team-a`. Khi group có role trên project A, user đủ điều kiện nhận tin của A. Nếu user chỉ có role trực tiếp trên B, user không nhận tin của B qua OpenID.
+Ví dụ, group `ops` trong domain `Default` có role trên project A. Rule gán group này có 13 username dạng email. Cả 13 địa chỉ nhận thông báo của A dù chỉ 6 người từng đăng nhập. Group cùng tên ở domain khác và các group chỉ có role trên B không được tính.
 
-**Giới hạn xác minh** — runner xét mọi quyền qua group mà Keystone trả về cho user liên kết. Runner không đọc file JSON của Kolla, không chứng minh group cụ thể do rule nào cấp và không truy vấn trực tiếp Keycloak. Một group được thêm thủ công cũng có thể thỏa điều kiện. Email là giá trị Keystone đã lưu, có thể khác giá trị hiện tại ở IdP. Membership chỉ tồn tại trong token có thể không còn thấy khi tra sau đăng nhập.
+**Phạm vi** — đây là danh sách gửi thư theo cấu hình. Runner không tra trạng thái enabled của từng tài khoản, email lưu trên user hoặc thời hạn membership. Khi thu hồi quyền của một người, cần cập nhật danh sách trong mapping nếu muốn ngừng gửi tin cho họ.
 
 ## Thời điểm lưu và đọc dữ liệu
 
@@ -82,7 +81,7 @@ Danh sách tự động không được chép vào ô nhập tay. Vì vậy khi 
 
 Cấu hình hoặc danh sách không hợp lệ có thể chặn khởi động runner, tạo đợt hoặc xác nhận. Sau khi chạy, lỗi chuyển tin không đổi kết quả migration. [alerts.py](../migui/alerts.py) dùng một luồng gửi tuần tự và hàng đợi RAM tối đa 1.024 sự kiện. Với mỗi sự kiện, worker xử lý Telegram trước email. Một truy vấn chậm có thể làm chậm các tin kế tiếp.
 
-Thời gian chờ kết nối SMTP và Telegram là 8 giây. Tiến trình tra Keystone có giới hạn 45 giây. Mỗi lần tra có thể cần một yêu cầu cho mỗi user đủ điều kiện sơ bộ. Danh sách bị cắt hoặc còn trang tiếp theo sẽ bị từ chối để tránh gửi theo kết quả thiếu. Runner không tự thử lại và không khôi phục hàng đợi khi khởi động lại.
+Thời gian chờ kết nối SMTP và Telegram là 8 giây. Tiến trình tra Keystone có giới hạn 45 giây. Số truy vấn phụ thuộc số IdP và mapping, không phụ thuộc số người trong danh sách. Danh sách bị cắt hoặc còn trang tiếp theo sẽ bị từ chối để tránh gửi theo kết quả thiếu. Runner không tự thử lại và không khôi phục hàng đợi khi khởi động lại.
 
 Worker ghi vào stderr để systemd thu vào [journal của runner](alerts.md#xem-lúc-runner-gửi-tin). Mỗi lần thử gửi có đích nhận, tiêu đề, trạng thái và thời gian thực hiện khi kết thúc. Dùng `alert_id` để đối chiếu với audit. Chỉ journal ghi rõ địa chỉ người nhận.
 

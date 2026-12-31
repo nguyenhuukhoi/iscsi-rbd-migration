@@ -81,20 +81,28 @@ Nếu audit báo `SSLCertVerificationError` trên cổng 25, kiểm tra chế đ
 
 **Dùng OpenID** với `MIG_ALERT_OPENID_EMAIL=1` hoặc bỏ khóa này. Đặt protocol khớp Keystone nguồn. Chỉ đặt `MIG_ALERT_OPENID_IDP` khi cần giới hạn về một ID nhà cung cấp danh tính. Bỏ khóa này để xét mọi IdP dùng protocol đã chọn.
 
-Kiểm tra trên cloud nguồn trước khi dùng với người nhận thật.
+Khi để trống email ở Xác nhận, runner tra các group được gán role trên project nguồn. Với mỗi group, runner tìm đúng `local[].group` trong mapping của protocol đã chọn rồi lấy danh sách email trong `remote[].any_one_of` của cùng rule. Tên group cần đi kèm domain nếu không dùng ID.
 
-- Rule liên kết ánh xạ claim email vào `local.user.email`. User đã đăng nhập qua IdP và Keystone có lưu email. Chạy thử rule bằng `mapping_engine` chỉ kiểm tra kết quả ánh xạ.
-- Group của user có role trên đúng project nguồn. User chỉ có role trực tiếp không đủ điều kiện. Tên group, domain và realm tùy hệ thống.
-- Kiểm tra thời hạn membership của group trong Keystone. Với TTL bằng 0, quyền chỉ có trong token có thể không xuất hiện khi runner tra cứu. Xem thêm [cách kiểm tra quyền trong thiết kế](alerts-design.md#cách-xác-định-user-openid).
-- Tài khoản trong `SRC_RC` đọc được danh sách user và quyền hiệu lực. Đối chiếu trên shell đã nạp thông tin cloud nguồn bằng các lệnh chỉ đọc dưới đây. Thay ba ID bằng giá trị thật. Không chia sẻ kết quả chứa email.
+Ví dụ một rule trong danh sách `rules` của Keystone nguồn.
 
-```bash
-openstack user show USER_ID -c enabled -c email
-openstack role assignment list --project PROJECT_ID --group GROUP_ID
-openstack role assignment list --project PROJECT_ID --user USER_ID --effective
+```json
+{
+  "local": [{"user": {"name": "{0}", "email": "{1}"},
+             "group": {"name": "ops", "domain": {"name": "Default"}}}],
+  "remote": [{"type": "OIDC-preferred_username", "any_one_of": ["a@example.org", "b@example.org"]},
+             {"type": "OIDC-preferred_username"}, {"type": "OIDC-email"}]
+}
 ```
 
-Các lệnh trên hỗ trợ đối chiếu. Danh sách quyền hiệu lực có thể bao gồm quyền trực tiếp. Runner còn kiểm tra protocol và liên kết membership trong phản hồi API.
+Nếu group `ops` của domain `Default` có quyền trên project, cả hai địa chỉ nhận thông báo. Danh sách này cũng có thể khai báo trên `OIDC-email`. Chỉ dùng username là địa chỉ nhận thư thực tế. Runner không kiểm tra từng user đã đăng nhập hay bị khóa. Khi nâng cấp từ bản dùng membership, kiểm tra lại danh sách để tránh gửi cho tài khoản cũ.
+
+Tài khoản trong `SRC_RC` cần đọc được role assignment kèm tên, IdP, protocol và mapping. Xem trước danh sách OpenID theo ID project nguồn trên máy runner. Lệnh chỉ đọc, không gửi thư. Nếu service dùng file cấu hình riêng, đặt cùng biến `MIG_CONF` khi chạy lệnh.
+
+```bash
+sudo /opt/mig-venv/bin/python3 -I /opt/migui/lib/migui/oidc.py --preview PROJECT_ID
+```
+
+Lệnh hiển thị địa chỉ nhận từ mapping trước khi ghi đè tại Xác nhận. Bảo vệ đầu ra như thông tin người nhận. Xem [giới hạn của rule](alerts-design.md#cách-xác-định-user-openid).
 
 **Dùng file map** với `MIG_ALERT_OPENID_EMAIL=0`. Khi email ở Xác nhận trống, runner tra cột email rồi mới dùng `MIG_ALERT_DEFAULT_EMAILS`. Tùy chọn này không thay đổi nơi nhận lỗi Plan hoặc Telegram.
 
@@ -194,7 +202,7 @@ Ví dụ rút gọn cho một VM bị `PLAN-FAIL` khi cả hai kênh đều đư
 | a1 | emails | admin | alert-failed | Người nhận 2/2 bị từ chối, SMTP 550 |
 
 - Dùng `detail.alert_id` để nối các dòng cùng sự kiện. Mỗi lần bắt đầu và kết thúc có mã riêng. Dùng `job` để theo dõi suốt job. Plan chưa có mã job nên đối chiếu `session` và `detail.ident`.
-- `route` cho biết danh sách đến từ `admin` (Plan lỗi), `confirm` (nhập tay), `project_map` (file map), `default` (mặc định chung) hay `openid` (Keystone). `emails` là SMTP, `chats` là Telegram.
+- `route` cho biết danh sách đến từ `admin` (Plan lỗi), `confirm` (nhập tay), `project_map` (file map), `default` (mặc định chung) hay `openid` (mapping Keystone). `emails` là SMTP, `chats` là Telegram.
 - `alert-triggered` ghi nhận kênh được chọn trước khi xếp hàng. Với OpenID, `count` ban đầu là `null` vì worker chưa tra Keystone. Xem `alert-sent` hoặc `alert-failed` cho từng người nhận. Chỉ số `recipient_index` bắt đầu từ 1, sau khi loại trùng. Audit không chứa địa chỉ đích, Chat ID, token, nội dung thư hoặc phản hồi thô.
 - `alert-skipped` ghi lý do bỏ qua. `transport_disabled` nghĩa là chưa bật kênh, `no_recipients` là danh sách trống, `openid_unavailable` là không lấy được email. `not_plan_fail` đi kèm kết quả như `SKIP(status)` khi cả hai kênh đều không được kích hoạt. Plan thành công vẫn không tạo sự kiện alert.
 - `alert-failed` ghi loại lỗi và mã nếu có. Xem `http_status` cho Telegram, `smtp_code` cho SMTP, `verify_code` cho chứng chỉ và `errno` cho lỗi hệ thống. Ví dụ HTTP 400 cần kiểm tra Chat ID và quyền truy cập của bot. Không kết luận nguyên nhân chỉ từ mã HTTP.
@@ -205,7 +213,7 @@ Ví dụ rút gọn cho một VM bị `PLAN-FAIL` khi cả hai kênh đều đư
 | Runner không khởi động | Kiểm tra quyền file, tên khóa, cặp user/password, kênh đã cấu hình cho từng danh sách admin và mặc định |
 | Không xác nhận được | Kiểm tra dòng map trùng, sai số cột, địa chỉ sai hoặc kênh chưa bật. Nếu map đổi sau Plan, tạo lại đợt |
 | Không có tin Plan | Chỉ dòng `PLAN-FAIL` gửi đến admin. Kiểm tra `MIG_ALERT_ADMIN_*` |
-| `alert-warning` với `no eligible OpenID email` | Kiểm tra protocol, IdP, email đã lưu, user đang bật, quyền qua group và TTL |
+| `alert-warning` với `no eligible OpenID email` | Kiểm tra protocol, IdP đang bật, group, domain, role trên project và danh sách `any_one_of` |
 | `alert-warning` với `Keystone lookup failed` | Kiểm tra ID project nguồn, kết nối, quyền đọc, thời gian tra, danh sách bị cắt, email sai hoặc quá 50 người. Thử lại ở đợt mới sau khi sửa |
 | `alert-failed` | Xem kênh và loại lỗi. Kiểm tra relay, TLS, proxy, quyền bot và Chat ID |
 | `alert-dropped` | Hàng đợi đầy. Kiểm tra độ trễ Keystone và dịch vụ gửi. Không có cơ chế tự gửi lại |
@@ -215,4 +223,4 @@ Ví dụ rút gọn cho một VM bị `PLAN-FAIL` khi cả hai kênh đều đư
 
 Bản lab dùng service `migui-alerts-runner`, audit `/var/log/migui-alerts/audit.jsonl` và SMTP giả lập `127.0.0.1:18025` với `plain`, không dùng tài khoản SMTP. Xem log nhận thư bằng `journalctl -u migui-alerts-smtp -n 20 --no-pager`. Thư không ra ngoài. **Telegram trên lab có thể gửi tin thật.** Dùng chat thử nghiệm được phép nhận thông tin tài nguyên.
 
-Để thử luồng gửi mà chưa có user OpenID thật, nhập `lab-owner@example.org` ở Xác nhận trên VM thử nghiệm. Để kiểm tra trường hợp thiếu mapping, xóa email ở lần xác nhận tiếp theo và tìm `alert-warning` nếu không có user đủ điều kiện. Hai phép thử này chưa xác minh đăng nhập liên kết thật.
+Để thử luồng gửi mà chưa có user OpenID thật, nhập `lab-owner@example.org` ở Xác nhận trên VM thử nghiệm. Để kiểm tra trường hợp thiếu mapping, xóa email ở lần xác nhận tiếp theo và tìm `alert-warning` nếu không có rule phù hợp. Hai phép thử này chưa xác minh danh sách người nhận từ mapping thật.

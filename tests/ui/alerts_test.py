@@ -231,38 +231,67 @@ ALERT_MAP_FILE='{mapping.name}'
            audit[-1][0][0] == "alert-dropped" and audit[-1][1]["reason"] == "queue_full"
            and audit[-1][1]["alert_id"] == audit[0][1]["alert_id"])
     # Model Keystone responses after mapping_engine, without calling a live IdP.
-    class Identity:
-        def get(self, path, params=None, timeout=None):
-            if path == "/users":
-                assert params == {"protocol_id": "openid", "idp_id": "test-realm"}
-                data = {"users": [{"id": u, "enabled": u != "disabled", "email": u + "@example.org"}
-                                  for u in ("member", "direct", "disabled", "elsewhere")]}
-            elif path == "/groups/team":
-                data = {"group": {"id": "team", "name": "Finance"}}
-            elif path == "/groups/unreadable":
-                raise PermissionError()
-            else:
-                assert path == "/role_assignments" and params["effective"] == "true"
-                uid = params["user.id"]
-                assert uid != "disabled" and params["scope.project.id"] == "src"
-                pid = "other" if uid == "elsewhere" else "src"
-                links = {} if uid == "direct" else {"membership": "/groups/team/users/" + uid}
-                data = {"role_assignments": [{"user": {"id": uid}, "scope": {"project": {"id": pid}},
-                                              "links": links}]}
-                if uid == "member":
-                    role = data["role_assignments"][0]
-                    data["role_assignments"].extend([
-                        role, dict(role, links={"membership": "https://example.org/v3/groups/unreadable/users/member"}),
-                        dict(role, scope={"project": {"id": "other"}}, links={"membership": "/groups/private/users/member"})])
+    class MappingIdentity:
+        def get(self, path, params=None):
             from unittest.mock import Mock
-            response = Mock()
-            response.json.return_value = data
-            return response
+            base = "/OS-FEDERATION/identity_providers"
+            provider = {"id": "test-realm", "enabled": True}
+            if path == "/role_assignments":
+                assert params == {"scope.project.id": "src", "include_names": "true"}
+                def role(pid, gid, domain):
+                    return {"scope": {"project": {"id": pid}},
+                            "group": {"id": gid, "name": "ops", "domain": {"name": domain, "id": domain.lower()}}}
+                data = {"role_assignments": [role("src", "team", "Default"), role("other", "wrong", "Other"),
+                                             role("src", "team", "Default"), role("src", "second", "Second")]}
+            elif path == base:
+                data = {"identity_providers": [provider, {"id": "disabled", "enabled": False}]}
+            elif path == base + "/test-realm":
+                data = {"identity_provider": provider}
+            elif path == base + "/test-realm/protocols":
+                data = {"protocols": [{"id": "openid", "mapping_id": "test-map"},
+                                      {"id": "saml", "mapping_id": "ignored"}]}
+            elif path == "/OS-FEDERATION/mappings/test-map":
+                def rule(domain, names):
+                    return {"local": [{"user": {"name": "{0}", "email": "{1}"},
+                                       "group": {"name": "ops", "domain": {"name": domain}}}],
+                            "remote": [{"type": "OIDC-preferred_username", "any_one_of": names},
+                                       {"type": "OIDC-preferred_username"}, {"type": "OIDC-email"}]}
+                regex = rule("Default", ["regex@example.org"])
+                regex["remote"][0]["regex"] = True
+                restricted = rule("Default", ["restricted@example.org"])
+                restricted["remote"].append({"type": "OIDC-role", "any_one_of": ["admin"]})
+                data = {"mapping": {"rules": [rule("Default", names13 + ["not-an-email"]),
+                                               rule("Other", ["other@example.org"]),
+                                               rule("Second", [names13[0]]), regex, restricted]}}
+            else:
+                raise AssertionError(path)
+            result = Mock()
+            result.json.return_value = data
+            return result
 
-    found = addresses(Identity(), "src", "openid", "test-realm")
-    ok("Only enabled OpenID members with a group-derived role on the source project", found == {
-        "member@example.org": [{"id": "team", "name": "Finance"}, {"id": "unreadable", "name": None}] })
+    names13 = ["user%d@example.org" % n for n in range(13)]
+    mapped = addresses(MappingIdentity(), "src", "openid", "test-realm")
+    ok("Project group and domain match all 13 literal addresses without querying user membership",
+       list(mapped) == names13 and len(mapped[names13[0]]) == 2 and mapped[names13[1]] == [{"id": "team", "name": "ops"}])
+    ok("Unpinned IdP only reads enabled providers and matching protocol",
+       addresses(MappingIdentity(), "src", "openid", "") == mapped)
     settings.pop("MIG_ALERT_OPENID_EMAIL")
+    configured = Alerts(lambda *a, **kw: None, settings, sys.executable)
+    with patch("migui.alerts.subprocess.run") as sub, patch.object(configured, "_email", return_value={}) as mail, \
+            patch("sys.stderr", new_callable=io.StringIO) as journal:
+        sub.return_value.stdout = json.dumps(mapped)
+        selected, selected_routes = configured.resolve("admin", {}, {})
+        selected["chats"] = []
+        batch_cache = {}
+        for event in ("Migrate started", "Migrate failed"):
+            configured.send(selected, event, "vm", "app01", VM1, "test", source="admin", project_id="src",
+                            job="example", cache=batch_cache, routes=selected_routes)
+        configured.pending.join()
+        ok("Mapping mode passes through runner and delivers 13 distinct emails per event",
+           sub.call_count == 1 and sub.call_args.args[0][-3:] == ["src", "openid", ""] and
+           [call.args[0] for call in mail.call_args_list] == names13 * 2 and
+           '"openid_source":"mapping"' in journal.getvalue())
+    found = {names13[0]: mapped[names13[0]]}
     logs = []
     alerts = Alerts(lambda action, **kw: logs.append((action, kw)), settings)
     cohort, routes = alerts.resolve("admin", {}, projects)
@@ -281,8 +310,8 @@ ALERT_MAP_FILE='{mapping.name}'
         smtp = [d for d in entries if d["channel"] == "email"]
         ok("Email journal records each qualifying group and source on both events, outside audit and Telegram",
            len(smtp) == 4 and all(d["source_project"] == "finance" and d["source_project_id"] == "src"
-                                  and d["groups"] == found["member@example.org"] for d in smtp)
-           and all("groups" not in d for d in entries if d["channel"] == "telegram") and "Finance" not in str(logs))
+                                  and d["groups"] == found[names13[0]] for d in smtp)
+           and all("groups" not in d for d in entries if d["channel"] == "telegram") and "second" not in str(logs))
         lookup.return_value = {}
         alerts.send(cohort, "Rollback started", "rollback", "app01", VM1, "test", job="job2", project_id="empty", cache=cache, routes=routes)
         lookup_error, overrides = alerts.resolve("admin", {"emails": ["manual@example.org"]}, projects)

@@ -1,12 +1,13 @@
 """Read-only source Keystone lookup. Run with the migrate venv, never the web process."""
 import json
 import os
-import sys
 import re
-import time
+import sys
+from urllib.parse import quote
 
 
 def addresses(identity, project_id, protocol, idp):
+    """Join explicit project group grants to literal email lists in active federation rules."""
     if not project_id:
         raise ValueError("missing source project ID")
 
@@ -18,59 +19,95 @@ def addresses(identity, project_id, protocol, idp):
             raise ValueError("incomplete Keystone list")
         return data[key]
 
-    filters = {"protocol_id": protocol}
-    if idp:
-        filters["idp_id"] = idp
-    recipients = {}
     groups = {}
-    started = time.monotonic()
-    for user in rows("/users", "users", filters):
-        if user.get("enabled") is not True or not user.get("email"):
-            continue
-        uid = user["id"]
-        # Query by user too. Keystone expands that user's non-expired federated
-        # memberships here, whereas listing all members of a group can miss them.
-        params = {"user.id": uid, "scope.project.id": project_id, "effective": "true"}
-        for role in rows("/role_assignments", "role_assignments", params):
-            if ((role.get("user") or {}).get("id") == uid and
-                    ((role.get("scope") or {}).get("project") or {}).get("id") == project_id and
-                    (role.get("links") or {}).get("membership")):
-                # Only groups that grant this user a role on this project belong in the log.
-                # Never follow the URL returned by Keystone. Extract the group ID only.
-                member = str(role["links"]["membership"])
-                match = re.search(r"/groups/([A-Za-z0-9_-]+)/users/([^/?#]+)/?(?:[?#].*)?$", member)
-                bucket = recipients.setdefault(user["email"], {})
-                if match and match[2] == uid:
-                    gid = match[1]
-                    bucket[gid] = groups.setdefault(gid, {"id": gid, "name": None})
+    for role in rows("/role_assignments", "role_assignments",
+                     {"scope.project.id": project_id, "include_names": "true"}):
+        scope = role.get("scope") or {}
+        group = role.get("group") or {}
+        if ((scope.get("project") or {}).get("id") == project_id and group.get("id")
+                and "OS-INHERIT:inherited_to" not in scope):
+            groups[group["id"]] = group
+    if not groups:
+        return {}
 
-    # Names are optional. Prefer dispatching with IDs if the lookup budget is nearly spent.
-    deadline = min(started + 38, time.monotonic() + 4)
-    for gid, group in groups.items():
-        if time.monotonic() >= deadline:
-            break
-        try:
-            response = identity.get("/groups/" + gid, timeout=2)
-            response.raise_for_status()
-            record = response.json()["group"]
-            if record.get("id") == gid and isinstance(record.get("name"), str):
-                group["name"] = record["name"]
-        except Exception:
-            # Group read permission is independent of role assignment visibility.
+    def matches(ref, group):
+        if ref.get("id"):
+            return ref["id"] == group["id"]
+        domain = ref.get("domain") or {}
+        actual = group.get("domain") or {}
+        if not ref.get("name") or ref["name"] != group.get("name"):
+            return False
+        key = "id" if domain.get("id") else "name"
+        return bool(domain.get(key)) and domain[key] == actual.get(key)
+
+    base = "/OS-FEDERATION/identity_providers"
+    if idp:
+        response = identity.get(base + "/" + quote(idp, safe=""))
+        response.raise_for_status()
+        providers = [response.json()["identity_provider"]]
+    else:
+        providers = rows(base, "identity_providers", {})
+    mapping_ids = set()
+    for provider in providers:
+        if provider.get("enabled") is not True or (idp and provider["id"] != idp):
             continue
+        path = base + "/" + quote(provider["id"], safe="") + "/protocols"
+        for entry in rows(path, "protocols", {}):
+            if entry["id"] == protocol:
+                mapping_ids.add(entry["mapping_id"])
+
+    recipients = {}
+    for mapping_id in sorted(mapping_ids):
+        response = identity.get("/OS-FEDERATION/mappings/" + quote(mapping_id, safe=""))
+        response.raise_for_status()
+        for rule in response.json()["mapping"]["rules"]:
+            refs = [item["group"] for item in rule["local"] if isinstance(item.get("group"), dict)]
+            matched = {gid: {"id": gid, "name": group.get("name")} for gid, group in groups.items()
+                       if any(matches(ref, group) for ref in refs)}
+            if not matched:
+                continue
+            # A rule is a conjunction. Do not flatten extra predicates, regexes or exclusions
+            # into an unrestricted mailing list. Unconditional claim captures are harmless.
+            conditions = [c for c in rule["remote"] if set(c) - {"type", "regex"}]
+            if len(conditions) != 1:
+                continue
+            condition = conditions[0]
+            if (condition.get("type") not in ("OIDC-preferred_username", "OIDC-email")
+                    or condition.get("regex") or set(condition) - {"type", "any_one_of", "regex"}
+                    or not isinstance(condition.get("any_one_of"), list)):
+                continue
+            for value in condition["any_one_of"]:
+                if isinstance(value, str) and "@" in value and not re.search(r"[{}*]", value):
+                    recipients.setdefault(value, {}).update(matched)
     return {email: list(by_id.values()) for email, by_id in recipients.items()}
 
 
 def main():
     from migratetool import clouds, config
     cfg = config.load()
+    args = sys.argv[1:]
+    preview = len(args) == 2 and args[0] == "--preview"
+    if preview:
+        settings = config.parse_conf_file(cfg.conf_path)
+        args = [args[1], settings.get("MIG_ALERT_OPENID_PROTOCOL", ("",))[0] or "openid",
+                settings.get("MIG_ALERT_OPENID_IDP", ("",))[0]]
     source = clouds.Cloud("source", cfg.SRC_RC, "", clouds.base_env(cfg))
     env = source.env()
     os.environ.clear()
     os.environ.update(env)
     import openstack
     with openstack.connect() as conn:
-        print(json.dumps(addresses(conn.identity, *sys.argv[1:])))
+        found = addresses(conn.identity, *args)
+    if preview:
+        # Apply the same address validation, limit and deduplication as the runner.
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        from migui.common import check_recipients
+        emails = check_recipients({"emails": list(found)})["emails"]
+        print("OpenID recipients:", len(emails))
+        for email in emails:
+            print(email)
+    else:
+        print(json.dumps(found))
 
 
 if __name__ == "__main__":

@@ -67,7 +67,8 @@
 
 # ---- Thông báo UI (xem DEPLOY.md) --------------------------------------------------------------
 # PLAN-FAIL gửi ADMIN. Xác nhận ghi đè riêng từng kênh. Không export bí mật.
-# Email trống lấy từ OpenID qua quyền group trên project nguồn. Không tìm thấy thì bỏ gửi.
+# Email trống lấy từ any_one_of trong mapping OpenID của group có role trên project nguồn.
+# Không lọc theo đăng nhập hoặc trạng thái user. Không tìm thấy thì bỏ gửi.
 # Telegram và email khi tắt OpenID dùng ALERT_MAP_FILE theo project nguồn rồi DEFAULT.
 #MIG_ALERT_OPENID_EMAIL=1
 #MIG_ALERT_OPENID_PROTOCOL=openid

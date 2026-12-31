@@ -380,10 +380,10 @@ ALERT_MAP_FILE=/opt/mig/alert-map.conf
 - `MIG_ALERT_ADMIN_EMAILS` và `MIG_ALERT_ADMIN_CHATS` chỉ nhận `PLAN-FAIL`. Bỏ các khóa và người nhận của kênh không dùng.
 - Tiêu đề bắt đầu bằng `[migrate]`. Với migrate và rollback, danh sách nhập ở Xác nhận ghi đè riêng từng kênh.
 - Khi để trống Chat ID, runner tra project nguồn trong `ALERT_MAP_FILE`, rồi dùng `MIG_ALERT_DEFAULT_CHATS`.
-- Khi để trống email, mặc định `MIG_ALERT_OPENID_EMAIL=1`. Runner lấy email đã lưu của user OpenID đang bật có quyền qua group trên đúng ID project nguồn. Quyền trực tiếp đơn thuần không đủ. Đặt `MIG_ALERT_OPENID_PROTOCOL` theo protocol của Keystone nguồn và tùy chọn `MIG_ALERT_OPENID_IDP` để giới hạn trong một IdP. Bỏ IDP để xét tất cả IdP dùng protocol này.
+- Khi để trống email, mặc định `MIG_ALERT_OPENID_EMAIL=1`. Runner lấy email trong `any_one_of` của rule OpenID có group được cấp role trên đúng project nguồn. Đặt `MIG_ALERT_OPENID_PROTOCOL` theo protocol của Keystone nguồn và tùy chọn `MIG_ALERT_OPENID_IDP` để giới hạn trong một IdP. Bỏ IDP để xét tất cả IdP dùng protocol này.
 - Đặt `MIG_ALERT_OPENID_EMAIL=0` để tra email theo project nguồn trong `ALERT_MAP_FILE`, rồi dùng `MIG_ALERT_DEFAULT_EMAILS`.
 
-Keystone cần nhận claim email khi user đăng nhập liên kết và ánh xạ vào `local.user.email`. Group trong rule cần được cấp role trên project. Kiểm tra thời hạn lưu thành viên group (`authorization_ttl` của IdP hoặc `[federation] default_authorization_ttl`). Nếu TTL bằng 0, quyền group chỉ có trong token có thể không tra được sau đăng nhập. Runner dùng tài khoản nguồn cần quyền đọc user và role assignment hiệu lực.
+Tài khoản nguồn cần đọc role assignment kèm tên, IdP, protocol và mapping trên Keystone. Đối chiếu group theo ID hoặc tên kèm domain. Runner dùng danh sách email tường minh trong mapping, kể cả tài khoản chưa từng đăng nhập hoặc đã khóa. [Xem trước người nhận](docs/alerts.md#2-chọn-nguồn-email) trước khi triển khai.
 
 Khi bật OpenID và SMTP, runner tra một lần cho mỗi project trong một đợt, kể cả khi tra lỗi. Nếu không có email hợp lệ, danh sách bị cắt, quá 45 giây hoặc truy vấn lỗi, runner ghi `alert-warning` cho job và bỏ gửi email. Không dùng email từ file map hay mặc định chung trong trường hợp này. Telegram vẫn gửi độc lập.
 
