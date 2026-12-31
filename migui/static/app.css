@@ -15,7 +15,7 @@ tr.selected{background:var(--sel)}
 .alert-targets{min-width:0;margin:16px 0;padding:12px;border:1px solid var(--line);border-radius:8px}
 .alert-targets legend{font-weight:600;padding:0 4px}
 .alert-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:12px;margin-bottom:8px}
-.alert-fields label{display:grid;gap:5px;min-width:0}
+.alert-fields>div{display:grid;align-content:start;gap:5px;min-width:0}
 .alert-fields input{width:100%;min-width:0}
 tr.dim{color:var(--muted)}
 tr.diff{background:var(--diff)}

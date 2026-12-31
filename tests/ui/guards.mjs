@@ -735,7 +735,7 @@ const invWith = (hosts, projects) => ({ data: { source: { hosts, projects }, des
   const h=t.win.miguiTest;
   const b={id:'test',kind:'vm',jobs:['a','b'],names:['app01','app02'],commands:[['migrate','migrate','vm-1'],['migrate','migrate','vm-2']],
     rows:[{ident:'vm-1',name:'app01',result:'PLAN-OK',checks:[{level:'WARN',text:'Review quota'}]}],rule:{mode:'count',expect:['2']},token:'token-secret',at:Date.now(),expires_in:900};
-  h.state.confirm=b; h.renderConfirm();
+  h.openConfirm(b, 'options');
   await t.$('cf-run').fire('click');
   ok('V1 confirmation cannot POST without a matching typed value', t.$('cf-run').disabled && t.count('/api/batches/test/run')===0);
   t.$('cf-typed').value='2'; await t.$('cf-typed').fire('input');
@@ -743,6 +743,11 @@ const invWith = (hosts, projects) => ({ data: { source: { hosts, projects }, des
   const ack=find(t.$('cf-warnings'),e=>e.tagName==='input'); ack.checked=true; await ack.fire('change');
   ok('V1 matching count plus all warning acknowledgements enables Run',!t.$('cf-run').disabled);
   t.$('cf-emails').value='one@example.org, two@example.org';
+  const cfChat = find(t.$('cf-alerts'), e => e.id === 'cf-chats');
+  ok('Confirm shows a positive private ID first and explains the group minus sign',
+    cfChat.placeholder === '123456789, -1001234567890' &&
+    cfChat['aria-describedby'] === 'cf-chats-hint' &&
+    find(t.$('cf-alerts'), e => e.id === 'cf-chats-hint').textContent.includes('Chat nhóm dùng số âm'));
   t.$('cf-chats').value='-10012; 345';
   await t.$('cf-run').fire('click');
   const body=JSON.parse(t.calls.find(c=>c.path==='/api/batches/test/run').body);
@@ -805,6 +810,9 @@ const invWith = (hosts, projects) => ({ data: { source: { hosts, projects }, des
   await t.$('dialog-accept').fire('click');
   ok('V1 dialog cannot send SIGINT after the running job changes',!t.calls.some(c=>c.path.endsWith('/cancel')));
   h.openConfirm({...RB,at:Date.now(),original:{t_stop:'2026-11-21T00:00:00Z',delete:{server:'dst-1',ports:[],volumes:['v1','v2'],images:[]},age_seconds:3600}},'history');
+  ok('Rollback also explains private and group Chat IDs',
+    find(t.$('dialog-body'), e => e.id === 'rb-chats').placeholder === '123456789, -1001234567890' &&
+    find(t.$('dialog-body'), e => e.id === 'rb-chats-hint').textContent.includes('Chat cá nhân dùng số dương'));
   ok('V1 rollback dialog shows deletion scope and requires separate RPO acknowledgement',t.$('action-dialog').open && texts(t.$('dialog-body')).join(' ').includes('2 volume') && t.$('dialog-accept').disabled && all(t.$('dialog-body'),e=>e.tagName==='input' && e.type==='checkbox').length===1);
 }
 // Round 2: the 1.0.0 contract, exercised through controls and server-shaped records.

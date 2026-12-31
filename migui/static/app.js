@@ -195,14 +195,20 @@
   }
   // Restore only the last accepted confirmation, including after a page reload.
   function alertFields(prefix, saved = {}) {
-    function field(key, label, placeholder) {
-      return el('label', null, label, el('input', {id: prefix + '-' + key, type:'text', autocomplete:'off',
-        spellcheck:'false', placeholder, value:(saved[key] || []).join(', ')}));
+    function field(key, label, placeholder, hint) {
+      const id = prefix + '-' + key;
+      return el('div', null, el('label', {for:id, text:label}),
+        el('input', {id, type:'text', autocomplete:'off', 'aria-describedby':id + '-hint',
+          spellcheck:'false', placeholder, value:(saved[key] || []).join(', ')}),
+        el('div', {class:'hint', id:id + '-hint', text:hint}));
     }
     return el('fieldset', {class:'alert-targets'}, el('legend', {text:'Nhận thông báo (tùy chọn)'}),
-      el('div', {class:'alert-fields'}, field('emails','Email','ops@example.org, admin@example.org'),
-        field('chats','Telegram Chat ID','-1001234567890, 123456789')),
-      el('div', {class:'hint', text:'Dùng dấu phẩy để nhập nhiều người nhận. Email trống dùng OpenID nếu bật, nếu tắt thì tra file map. Chat ID trống luôn tra map theo project nguồn. Giá trị nhập tay được nhớ trong phiên.'}));
+      el('div', {class:'alert-fields'},
+        field('emails', 'Email', 'ops@example.org, admin@example.org',
+          'Để trống để dùng OpenID. Nếu OpenID đã tắt, hệ thống tra file map theo project nguồn.'),
+        field('chats', 'Telegram Chat ID', '123456789, -1001234567890',
+          'Chat cá nhân dùng số dương. Chat nhóm dùng số âm, giữ nguyên dấu trừ (-). Để trống để tra map theo project nguồn.')),
+      el('div', {class:'hint', text:'Dùng dấu phẩy để ngăn cách nhiều người nhận. Giá trị nhập tay được nhớ trong phiên.'}));
   }
   function recipients(prefix) {
     const values = key => $(prefix + '-' + key).value.split(/[\s,;]+/).filter(Boolean);

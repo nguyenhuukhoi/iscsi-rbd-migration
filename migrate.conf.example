@@ -100,13 +100,14 @@
 #MIG_ALERT_TELEGRAM_TOKEN='123456789:REPLACE_ME'
 #MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
 #MIG_ALERT_ADMIN_EMAILS=admin@example.org,oncall@example.org
-#MIG_ALERT_ADMIN_CHATS=-1001234567890,123456789
+# Chat ID cá nhân là số dương (123456789), nhóm là số âm (-1001234567890). Giữ nguyên dấu.
+#MIG_ALERT_ADMIN_CHATS=123456789,-1001234567890
 #MIG_ALERT_DEFAULT_EMAILS=ops@example.org
 #MIG_ALERT_DEFAULT_CHATS=-1002222222222
 #ALERT_MAP_FILE=/opt/mig/alert-map.conf
 # Ví dụ /opt/mig/alert-map.conf (ba cột, dùng - nếu lấy mặc định của kênh)
 #   # source-project  emails                              chat-ids
-#   finance           ops@example.org,finance@example.org -1001234567890,123456789
+#   finance           ops@example.org,finance@example.org 123456789,-1001234567890
 #   web-legacy        web@example.org                     -
 #   analytics         -                                   -1003333333333
 

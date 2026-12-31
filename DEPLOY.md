@@ -366,7 +366,7 @@ MIG_ALERT_SMTP_PASSWORD='REPLACE_ME'
 MIG_ALERT_TELEGRAM_TOKEN='123456789:REPLACE_ME'
 MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
 MIG_ALERT_ADMIN_EMAILS=admin@example.org,oncall@example.org
-MIG_ALERT_ADMIN_CHATS=-1001234567890,123456789
+MIG_ALERT_ADMIN_CHATS=123456789,-1001234567890
 MIG_ALERT_OPENID_EMAIL=1
 MIG_ALERT_OPENID_PROTOCOL=openid
 #MIG_ALERT_OPENID_IDP=example-idp
@@ -376,7 +376,7 @@ ALERT_MAP_FILE=/opt/mig/alert-map.conf
 ```
 
 - `MIG_ALERT_SMTP_RELAY` là hostname hoặc IP relay, `MIG_ALERT_EMAIL_FROM` là địa chỉ người gửi. Nếu bỏ `MIG_ALERT_SMTP_SECURITY`, runner dùng `starttls` kể cả khi đặt `MIG_ALERT_SMTP_PORT=25`. Cổng mặc định khi không khai báo là 587 cho `starttls`, 465 cho `ssl` và 25 cho `plain`. Xem [mẫu relay cổng 25](docs/alerts.md#relay-smtp-cổng-25) trong hướng dẫn và hai lựa chọn trong [migrate.conf.example](migrate.conf.example). SMTP giả lập trong lab dùng `127.0.0.1`, cổng `18025`, `plain`.
-- `MIG_ALERT_TELEGRAM_TOKEN` là token bot. Bỏ proxy nếu truy cập trực tiếp. Proxy HTTP chỉ dùng cho Telegram, qua CONNECT tới `api.telegram.org:443`. Giữ dấu âm của Chat ID nhóm.
+- `MIG_ALERT_TELEGRAM_TOKEN` là token bot. Bỏ proxy nếu truy cập trực tiếp. Proxy HTTP chỉ dùng cho Telegram, qua CONNECT tới `api.telegram.org:443`. Chat ID cá nhân là số dương (`123456789`), Chat ID nhóm là số âm (`-1001234567890`). Giữ nguyên dấu khi nhập. Dấu `-` đứng riêng chỉ dùng trong file map để chọn mặc định.
 - `MIG_ALERT_ADMIN_EMAILS` và `MIG_ALERT_ADMIN_CHATS` chỉ nhận `PLAN-FAIL`. Bỏ các khóa và người nhận của kênh không dùng.
 - Tiêu đề bắt đầu bằng `[migrate]`. Với migrate và rollback, danh sách nhập ở Xác nhận ghi đè riêng từng kênh.
 - Khi để trống Chat ID, runner tra project nguồn trong `ALERT_MAP_FILE`, rồi dùng `MIG_ALERT_DEFAULT_CHATS`.
@@ -391,7 +391,7 @@ Tạo `/opt/mig/alert-map.conf` quyền `0600`. Mỗi project một dòng. Ba c�
 
 ```text
 # source-project  emails                              chat-ids
-finance           ops@example.org,finance@example.org -1001234567890,123456789
+finance           ops@example.org,finance@example.org 123456789,-1001234567890
 web-legacy        web@example.org                     -
 analytics         -                                   -1003333333333
 ```

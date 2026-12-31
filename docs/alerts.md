@@ -9,14 +9,14 @@
 1. Chọn VM. Số cạnh checkbox cập nhật theo thứ tự từ trên xuống trong bảng, kể cả khi bạn tick dòng cuối trước. Xóa bộ lọc để xem cả những dòng đang ẩn.
 2. Chạy **Plan**. Mỗi dòng `PLAN-FAIL` báo riêng cho admin. Dòng thành công không gửi tin. Kiểm tra lại danh sách có thể chạy ở **Xác nhận**.
 3. Trong **Nhận thông báo**, xem lại cả hai ô, đặc biệt khi vừa chạy cho project khác trong cùng phiên. Khi rollback, kiểm tra hai ô này trong lần xác nhận rollback.
-4. Nhập một hoặc nhiều địa chỉ cho từng kênh, hoặc xóa nội dung để dùng cấu hình tự động. Dùng dấu phẩy, dấu chấm phẩy hoặc khoảng trắng. Mỗi kênh tối đa 50 mục. Chat ID phải là số nguyên khác 0, giữ dấu âm của nhóm.
+4. Nhập một hoặc nhiều địa chỉ cho từng kênh, hoặc xóa nội dung để dùng cấu hình tự động. Dùng dấu phẩy, dấu chấm phẩy hoặc khoảng trắng. Mỗi kênh tối đa 50 mục. **Chat ID cá nhân dùng số dương** như `123456789`. **Chat ID nhóm dùng số âm** như `-1001234567890`. Giữ nguyên dấu của ID. Muốn dùng cấu hình tự động, để trống ô Chat ID. Dấu `-` đứng riêng chỉ dùng trong `alert-map.conf`.
 5. Kiểm tra tác động, xác nhận cảnh báo và bấm **Chạy**. Sau khi runner nhận lệnh, web nhớ hai ô trong phiên hiện tại, kể cả khi tải lại trang. Đóng hộp thoại trước khi chạy sẽ không lưu chỉnh sửa. Đăng nhập phiên mới sẽ có hai ô trống.
 
 | Email | Telegram Chat ID | Kết quả cho mỗi job |
 |---|---|---|
 | Trống | Trống | Email theo OpenID nếu bật, nếu tắt thì theo map. Telegram theo map |
 | `ops@example.org,dev@example.org` | Trống | Cả hai email nhận tin mọi job. Chat ID theo từng project |
-| Trống | `-1001234567890,123456789` | Email tự động theo từng project. Cả hai chat nhận tin mọi job |
+| Trống | `123456789,-1001234567890` | Email tự động theo từng project. Cả hai chat nhận tin mọi job |
 | `ops@example.org` | `123456789` | Chỉ gửi đến email và chat đã nhập |
 
 **Ví dụ chạy nhiều project.** Bạn chuyển một VM của `finance` và một VM của `web-legacy`. Nếu hai nhóm chỉ được xem tài nguyên của mình, hãy để trống cả hai ô và kiểm tra cấu hình tự động trước. Nếu nhập email của nhóm finance, nhóm đó sẽ nhận cả thông tin VM của web-legacy. Danh sách tự động không hiển thị trong hai ô này.
@@ -44,7 +44,7 @@ MIG_ALERT_TELEGRAM_TOKEN='123456789:REPLACE_ME'
 
 # Chỉ nhận lỗi Plan
 MIG_ALERT_ADMIN_EMAILS=admin@example.org,oncall@example.org
-MIG_ALERT_ADMIN_CHATS=-1001234567890,123456789
+MIG_ALERT_ADMIN_CHATS=123456789,-1001234567890
 
 # Migrate và rollback
 MIG_ALERT_OPENID_EMAIL=1
@@ -112,7 +112,7 @@ Tạo file `/opt/mig/alert-map.conf` nếu đã đặt `ALERT_MAP_FILE`. Nếu c
 
 ```text
 # source-project  emails                               chat-ids
-finance           ops@example.org,finance@example.org  -1001234567890,123456789
+finance           ops@example.org,finance@example.org  123456789,-1001234567890
 web-legacy        web@example.org                      -
 analytics         -                                    -1003333333333
 ```
