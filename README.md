@@ -17,6 +17,8 @@ Nova đích <----------------------- volume + port mới; state giữ để roll
 
 ## Cài và chạy thử
 
+Đã có CLI trên host convert? Xem ngay [cài Web UI](#cài-web-ui), [đổi cổng](#đổi-cổng-web-ui) hoặc [gỡ Web UI](#gỡ-web-ui).
+
 Chạy bằng root trên host convert Ubuntu 24.04 hoặc 22.04, thấy được API hai cloud, portal iSCSI nguồn và Ceph public network đích. Sáu bước dưới đã chạy nguyên văn trên lab (23/11/2026; bước 2 theo upper-constraints: 25/11/2026). Bước 1–2 cũng đã chạy trên một VM Ubuntu 22.04/Python 3.10 (25/11/2026; VM đó không tới được API cloud nên chưa chạy migrate).
 
 1. Gói hệ thống. Client Ceph lấy từ repo Ceph Tentacle, đúng codename của host (`noble` cho 24.04, `jammy` cho 22.04; gói của codename khác không cài được): `ceph-common` 19.x của Ubuntu không đọc được key `aes256k` của cụm Tentacle ≥ 20.2.4.
@@ -85,16 +87,74 @@ migrate rollback canary-vm        # trả VM về nguồn khi cần
 
 Trên lab: doctor 21 mục OK; VM 10 GB + 2 GB cold mất 8 phút kể cả `--verify full`, rollback 1,5 phút. `doctor --write-check` tạo rồi dọn image RBD thử nghiệm; plan ghi export/log cục bộ, không sửa cloud. Chi tiết (PowerStore/multipath, host không Internet, nâng cấp): [DEPLOY.md](DEPLOY.md).
 
-UI được cài từ cùng checkout:
+### Cài Web UI
+
+Trên host convert đã cài CLI, chạy `migrate status` và chờ các job kết thúc. Cài UI từ cùng checkout ở `/opt/mig-src` và tạo tài khoản web đầu tiên. Nếu cài lại và đã có tài khoản `operator`, bỏ qua lệnh `add`.
 
 ```bash
-sudo /opt/mig-src/migui/deploy/install.sh
+sudo MIGRATE=/opt/mig-venv/bin/migrate /opt/mig-src/migui/deploy/install.sh --no-start
 sudo /opt/migui/bin/migui-passwd add operator
-# Trên workstation:
-ssh -L 8787:127.0.0.1:8787 operator@192.0.2.20
+sudo systemctl enable --now migui-runner migui-web
+sudo systemctl is-active migui-runner migui-web
 ```
 
-Mở `http://127.0.0.1:8787/`. Đăng nhập → Doctor → Chọn → Tùy chọn → Xác nhận → Chạy. Không cài hoặc restart UI khi còn job.
+Cả hai service cần báo `active`. Web mặc định chỉ lắng nghe trên `127.0.0.1:8787`. Trên máy cá nhân, thay `operator@192.0.2.20` bằng tài khoản SSH và địa chỉ host convert. Tài khoản SSH độc lập với tài khoản web vừa tạo.
+
+```bash
+ssh -N -L 8787:127.0.0.1:8787 operator@192.0.2.20
+```
+
+Giữ cửa sổ SSH mở, vào [http://127.0.0.1:8787/](http://127.0.0.1:8787/) và đăng nhập. Chạy Doctor → Chọn → Tùy chọn → Plan → Xác nhận → Chạy. Xem [hướng dẫn thao tác](UI.md).
+
+### Đổi cổng Web UI
+
+Ví dụ đổi cổng nghe trên host convert sang **9090**. Chọn cổng còn trống. Trên host convert, chạy lệnh sau để sửa cấu hình systemd của web.
+
+```bash
+sudo systemctl edit migui-web
+```
+
+Thêm đoạn sau vào phần chỉnh sửa. Nếu đã có cấu hình `ExecStart`, sửa dòng hiện có và giữ các tham số khác cần dùng. Dòng `ExecStart=` trống dùng để xóa lệnh mặc định trước khi khai báo lệnh mới.
+
+```ini
+[Service]
+ExecStart=
+ExecStart=/opt/migui/bin/migui-web --port 9090
+```
+
+Lưu file rồi khởi động lại web. Bạn cần đăng nhập lại. Runner vẫn chạy.
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl restart migui-web
+sudo ss -lntp 'sport = :9090'
+```
+
+Kiểm tra có `127.0.0.1:9090`. Trên máy cá nhân, đóng tunnel cũ bằng Ctrl+C, mở tunnel mới rồi truy cập [http://127.0.0.1:9090/](http://127.0.0.1:9090/).
+
+```bash
+ssh -N -L 9090:127.0.0.1:9090 operator@192.0.2.20
+```
+
+Web chỉ cho phép loopback. Dùng cùng cổng ở hai đầu tunnel để tránh HTTP 421. Nếu chỉ muốn đổi cổng trên máy cá nhân, xem [cách đặt `--origin-port`](DEPLOY.md#tunnel-lệch-port-421-wrong-host-header). Muốn về cổng mặc định, đổi `--port` thành `8787` rồi khởi động lại web.
+
+### Gỡ Web UI
+
+Trên host convert, kiểm tra `migrate status` và chờ mọi job kết thúc. **Chọn một trong hai lệnh dưới đây.**
+
+**Gỡ để cài lại**, giữ tài khoản web, lịch sử job và audit.
+
+```bash
+sudo /opt/mig-src/migui/deploy/install.sh --uninstall
+```
+
+**Gỡ và xóa dữ liệu UI** chỉ khi đã sao lưu những gì cần giữ. Lệnh này xóa cả tài khoản web, lịch sử job, audit, thư mục runtime và user Linux `migui`.
+
+```bash
+sudo /opt/mig-src/migui/deploy/install.sh --purge
+```
+
+Cả hai lệnh dừng và gỡ `migui-web`, `migui-runner` cùng `/opt/migui`. CLI, `migrate.conf`, state rollback trong `/var/lib/mig-migrate/` và tài nguyên trên hai cloud vẫn được giữ. Các file tùy chỉnh trong `/etc/systemd/system/migui-web.service.d/` cũng còn lại, nên cổng đã đổi có thể tiếp tục áp dụng khi cài lại.
 
 ### Nâng cấp
 
