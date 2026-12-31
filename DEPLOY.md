@@ -380,7 +380,7 @@ ALERT_MAP_FILE=/opt/mig/alert-map.conf
 - `MIG_ALERT_ADMIN_EMAILS` và `MIG_ALERT_ADMIN_CHATS` chỉ nhận `PLAN-FAIL`. Bỏ các khóa và người nhận của kênh không dùng.
 - Tiêu đề bắt đầu bằng `[migrate]`. Với migrate và rollback, danh sách nhập ở Xác nhận ghi đè riêng từng kênh.
 - Khi để trống Chat ID, runner tra project nguồn trong `ALERT_MAP_FILE`, rồi dùng `MIG_ALERT_DEFAULT_CHATS`.
-- Khi để trống email, mặc định `MIG_ALERT_OPENID_EMAIL=1`. Runner lấy email trong `any_one_of` của rule OpenID có group được cấp trực tiếp role `member` trên đúng project nguồn. Đặt `MIG_ALERT_OPENID_PROTOCOL` theo protocol của Keystone nguồn và tùy chọn `MIG_ALERT_OPENID_IDP` để giới hạn trong một IdP. Bỏ IDP để xét tất cả IdP dùng protocol này.
+- Khi để trống email, mặc định `MIG_ALERT_OPENID_EMAIL=1`. Runner lấy email trong `any_one_of` của rule OpenID có group được cấp role trên đúng project nguồn. Đặt `MIG_ALERT_OPENID_PROTOCOL` theo protocol của Keystone nguồn và tùy chọn `MIG_ALERT_OPENID_IDP` để giới hạn trong một IdP. Bỏ IDP để xét tất cả IdP dùng protocol này.
 - Đặt `MIG_ALERT_OPENID_EMAIL=0` để tra email theo project nguồn trong `ALERT_MAP_FILE`, rồi dùng `MIG_ALERT_DEFAULT_EMAILS`.
 
 Tài khoản nguồn cần đọc role assignment kèm tên, IdP, protocol và mapping trên Keystone. Đối chiếu group theo ID hoặc tên kèm domain. Runner dùng danh sách email tường minh trong mapping, kể cả tài khoản chưa từng đăng nhập hoặc đã khóa. [Xem trước người nhận](docs/alerts.md#2-chọn-nguồn-email) trước khi triển khai.

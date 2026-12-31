@@ -7,7 +7,7 @@ from urllib.parse import quote
 
 
 def addresses(identity, project_id, protocol, idp):
-    """Join direct member grants for project groups to literal email lists in active federation rules."""
+    """Join explicit project group grants to literal email lists in active federation rules."""
     if not project_id:
         raise ValueError("missing source project ID")
 
@@ -25,7 +25,6 @@ def addresses(identity, project_id, protocol, idp):
         scope = role.get("scope") or {}
         group = role.get("group") or {}
         if ((scope.get("project") or {}).get("id") == project_id and group.get("id")
-                and (role.get("role") or {}).get("name") == "member"
                 and "OS-INHERIT:inherited_to" not in scope):
             groups[group["id"]] = group
     if not groups:

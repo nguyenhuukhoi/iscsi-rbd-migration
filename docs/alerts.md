@@ -81,7 +81,7 @@ Nếu audit báo `SSLCertVerificationError` trên cổng 25, kiểm tra chế đ
 
 **Dùng OpenID** với `MIG_ALERT_OPENID_EMAIL=1` hoặc bỏ khóa này. Đặt protocol khớp Keystone nguồn. Chỉ đặt `MIG_ALERT_OPENID_IDP` khi cần giới hạn về một ID nhà cung cấp danh tính. Bỏ khóa này để xét mọi IdP dùng protocol đã chọn.
 
-Khi để trống email ở Xác nhận, runner chỉ tra các group được gán trực tiếp role `member` trên project nguồn. Group chỉ có `admin` hoặc `reader` sẽ bị bỏ qua. Nếu group có nhiều role, chỉ cần một trong số đó là `member` trên đúng project. Với mỗi group, runner tìm đúng `local[].group` trong mapping của protocol đã chọn rồi lấy danh sách email trong `remote[].any_one_of` của cùng rule. Tên group cần đi kèm domain nếu không dùng ID.
+Khi để trống email ở Xác nhận, runner tra các group được gán role trên project nguồn. Với mỗi group, runner tìm đúng `local[].group` trong mapping của protocol đã chọn rồi lấy danh sách email trong `remote[].any_one_of` của cùng rule. Tên group cần đi kèm domain nếu không dùng ID.
 
 Ví dụ một rule trong danh sách `rules` của Keystone nguồn.
 
@@ -94,7 +94,7 @@ Ví dụ một rule trong danh sách `rules` của Keystone nguồn.
 }
 ```
 
-Nếu group `ops` của domain `Default` có role `member` trên project, cả hai địa chỉ nhận thông báo. Danh sách này cũng có thể khai báo trên `OIDC-email`. Chỉ dùng username là địa chỉ nhận thư thực tế. Runner không kiểm tra từng user đã đăng nhập hay bị khóa. Khi nâng cấp từ bản dùng membership, kiểm tra lại danh sách để tránh gửi cho tài khoản cũ.
+Nếu group `ops` của domain `Default` có quyền trên project, cả hai địa chỉ nhận thông báo. Danh sách này cũng có thể khai báo trên `OIDC-email`. Chỉ dùng username là địa chỉ nhận thư thực tế. Runner không kiểm tra từng user đã đăng nhập hay bị khóa. Khi nâng cấp từ bản dùng membership, kiểm tra lại danh sách để tránh gửi cho tài khoản cũ.
 
 Tài khoản trong `SRC_RC` cần đọc được role assignment kèm tên, IdP, protocol và mapping. Xem trước danh sách OpenID theo ID project nguồn trên máy runner. Lệnh chỉ đọc, không gửi thư. Nếu service dùng file cấu hình riêng, đặt cùng biến `MIG_CONF` khi chạy lệnh.
 
@@ -172,7 +172,7 @@ Với email, các dòng `sending`, `sent` và `failed` đều có tên và ID pr
 {"channel":"email","state":"sent","route":"openid","to":"ops@example.org","source_project":"finance","source_project_id":"p1","groups":[{"id":"g1","name":"Finance Ops"},{"id":"g2","name":"On-call"}],"smtp_code":250}
 ```
 
-`groups` chỉ liệt kê các group có role `member` trực tiếp trên project nguồn và có mapping chứa địa chỉ đó. Nếu nhiều group cùng cấp quyền, runner vẫn gửi một thư cho địa chỉ này. Khi không tra được tên group, log giữ ID và ghi `name: null`. Với admin, email nhập tay, file map hoặc mặc định, runner ghi `groups: []` vì các nguồn này không tra quyền OpenID.
+`groups` chỉ liệt kê các group cấp quyền trên project nguồn cho người nhận đó. Nếu nhiều group cùng cấp quyền, runner vẫn gửi một thư cho địa chỉ này. Khi không tra được tên group, log giữ ID và ghi `name: null`. Với admin, email nhập tay, file map hoặc mặc định, runner ghi `groups: []` vì các nguồn này không tra quyền OpenID.
 
 `sent` nghĩa là dịch vụ đã chấp nhận yêu cầu. Telegram có thể trả thêm `message_id`. SMTP được relay chấp nhận vẫn có thể bị lọc ở bước phát thư. Khi không thấy `sending`, tra audit để kiểm tra có sự kiện, có người nhận và có bị bỏ qua hay không.
 
@@ -213,7 +213,7 @@ Ví dụ rút gọn cho một VM bị `PLAN-FAIL` khi cả hai kênh đều đư
 | Runner không khởi động | Kiểm tra quyền file, tên khóa, cặp user/password, kênh đã cấu hình cho từng danh sách admin và mặc định |
 | Không xác nhận được | Kiểm tra dòng map trùng, sai số cột, địa chỉ sai hoặc kênh chưa bật. Nếu map đổi sau Plan, tạo lại đợt |
 | Không có tin Plan | Chỉ dòng `PLAN-FAIL` gửi đến admin. Kiểm tra `MIG_ALERT_ADMIN_*` |
-| `alert-warning` với `no eligible OpenID email` | Kiểm tra protocol, IdP đang bật, group, domain, role `member` trực tiếp trên project nguồn và danh sách `any_one_of` |
+| `alert-warning` với `no eligible OpenID email` | Kiểm tra protocol, IdP đang bật, group, domain, role trên project và danh sách `any_one_of` |
 | `alert-warning` với `Keystone lookup failed` | Kiểm tra ID project nguồn, kết nối, quyền đọc, thời gian tra, danh sách bị cắt, email sai hoặc quá 50 người. Thử lại ở đợt mới sau khi sửa |
 | `alert-failed` | Xem kênh và loại lỗi. Kiểm tra relay, TLS, proxy, quyền bot và Chat ID |
 | `alert-dropped` | Hàng đợi đầy. Kiểm tra độ trễ Keystone và dịch vụ gửi. Không có cơ chế tự gửi lại |

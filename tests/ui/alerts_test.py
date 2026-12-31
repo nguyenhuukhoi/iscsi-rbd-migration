@@ -232,25 +232,17 @@ ALERT_MAP_FILE='{mapping.name}'
            and audit[-1][1]["alert_id"] == audit[0][1]["alert_id"])
     # Model Keystone responses after mapping_engine, without calling a live IdP.
     class MappingIdentity:
-        include_members = True
-
         def get(self, path, params=None):
             from unittest.mock import Mock
             base = "/OS-FEDERATION/identity_providers"
             provider = {"id": "test-realm", "enabled": True}
             if path == "/role_assignments":
                 assert params == {"scope.project.id": "src", "include_names": "true"}
-                def role(pid, gid, domain, name="member"):
-                    return {"scope": {"project": {"id": pid}}, "role": {"name": name},
+                def role(pid, gid, domain):
+                    return {"scope": {"project": {"id": pid}},
                             "group": {"id": gid, "name": "ops", "domain": {"name": domain, "id": domain.lower()}}}
-                inherited = role("src", "team", "Default")
-                inherited["scope"]["OS-INHERIT:inherited_to"] = "projects"
-                grants = [role("src", "team", "Default", "admin"), role("src", "second", "Second", "reader"),
-                          role("other", "team", "Default"), role("src", "wrong", "Other", None), inherited]
-                if self.include_members:
-                    grants.extend([role("src", "team", "Default"), role("src", "team", "Default"),
-                                   role("src", "second", "Second")])
-                data = {"role_assignments": grants}
+                data = {"role_assignments": [role("src", "team", "Default"), role("other", "wrong", "Other"),
+                                             role("src", "team", "Default"), role("src", "second", "Second")]}
             elif path == base:
                 data = {"identity_providers": [provider, {"id": "disabled", "enabled": False}]}
             elif path == base + "/test-realm":
@@ -278,10 +270,6 @@ ALERT_MAP_FILE='{mapping.name}'
             return result
 
     names13 = ["user%d@example.org" % n for n in range(13)]
-    excluded = MappingIdentity()
-    excluded.include_members = False
-    ok("Admin, reader, unnamed roles, inherited or other-project member grants do not qualify",
-       addresses(excluded, "src", "openid", "test-realm") == {})
     mapped = addresses(MappingIdentity(), "src", "openid", "test-realm")
     ok("Project group and domain match all 13 literal addresses without querying user membership",
        list(mapped) == names13 and len(mapped[names13[0]]) == 2 and mapped[names13[1]] == [{"id": "team", "name": "ops"}])

@@ -57,12 +57,12 @@ Nội dung gồm sự kiện, loại, tên, ID tài nguyên, người thao tác 
 
 Runner chạy [oidc.py](../migui/oidc.py) bằng Python của venv migrate với thông tin xác thực nguồn `SRC_RC`. Phần tra cứu chỉ đọc Keystone. Đăng nhập web UI và đăng nhập liên kết của người nhận là hai việc riêng.
 
-1. Đọc `/role_assignments` với `scope.project.id` và `include_names=true`. Chỉ lấy group khi `role.name` bằng `member` và role được gán trực tiếp trên project nguồn. Không suy ra `member` từ `admin`, `reader` hay role thiếu tên. Bỏ qua quyền riêng của user, quyền gán cho project khác và quyền chỉ áp dụng cho project con.
+1. Đọc `/role_assignments` với `scope.project.id` và `include_names=true`. Chỉ lấy group có role gán trực tiếp trên project nguồn. Bỏ qua quyền riêng của user, quyền gán cho project khác và quyền chỉ áp dụng cho project con.
 2. Đọc IdP đang bật, protocol đã chọn và mapping tương ứng qua `/OS-FEDERATION`. Mỗi mapping chỉ đọc một lần cho mỗi lần tra. Không duyệt mapping rời chưa gắn với protocol.
 3. Đối chiếu `local[].group` bằng ID hoặc tên group kèm domain (ID hoặc tên). Trong cùng rule, lấy địa chỉ từ điều kiện `any_one_of` của `OIDC-preferred_username` hoặc `OIDC-email`. Các dòng chỉ khai báo claim để gán vào `{0}`, `{1}` không bổ sung địa chỉ.
 4. Gộp các group theo địa chỉ và loại trùng trước khi gửi. Chỉ hỗ trợ danh sách tường minh. Bỏ qua rule dùng regex, phủ định, nhiều điều kiện lọc hoặc group không xác định được. Không suy ra email từ username thiếu tên miền. Nếu danh sách email không hợp lệ hoặc vượt 50 địa chỉ, runner cảnh báo và bỏ gửi kênh email cho job.
 
-Ví dụ, group `ops` trong domain `Default` có role `member` trên project A. Rule gán group này có 13 username dạng email. Cả 13 địa chỉ nhận thông báo của A dù chỉ 6 người từng đăng nhập. Group cùng tên ở domain khác và các group chỉ có role trên B không được tính.
+Ví dụ, group `ops` trong domain `Default` có role trên project A. Rule gán group này có 13 username dạng email. Cả 13 địa chỉ nhận thông báo của A dù chỉ 6 người từng đăng nhập. Group cùng tên ở domain khác và các group chỉ có role trên B không được tính.
 
 **Phạm vi** — đây là danh sách gửi thư theo cấu hình. Runner không tra trạng thái enabled của từng tài khoản, email lưu trên user hoặc thời hạn membership. Khi thu hồi quyền của một người, cần cập nhật danh sách trong mapping nếu muốn ngừng gửi tin cho họ.
 
