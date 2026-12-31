@@ -239,6 +239,9 @@ ALERT_MAP_FILE='{mapping.name}'
            and audit[-1][1]["alert_id"] == audit[0][1]["alert_id"])
     # Model Keystone responses after mapping_engine, without calling a live IdP.
     class MappingIdentity:
+        domain_name = "default"
+        domain_id = "default"
+
         def get(self, path, params=None):
             from unittest.mock import Mock
             base = "/OS-FEDERATION/identity_providers"
@@ -248,8 +251,10 @@ ALERT_MAP_FILE='{mapping.name}'
                 def role(pid, gid, domain):
                     return {"scope": {"project": {"id": pid}},
                             "group": {"id": gid, "name": "ops", "domain": {"name": domain, "id": domain.lower()}}}
-                data = {"role_assignments": [role("src", "team", "Default"), role("other", "wrong", "Other"),
-                                             role("src", "team", "Default"), role("src", "second", "Second")]}
+                team = role("src", "team", self.domain_name)
+                team["group"]["domain"]["id"] = self.domain_id
+                data = {"role_assignments": [team, role("other", "wrong", "Other"),
+                                             team, role("src", "second", "Second")]}
             elif path == base:
                 data = {"identity_providers": [provider, {"id": "disabled", "enabled": False}]}
             elif path == base + "/test-realm":
@@ -280,6 +285,14 @@ ALERT_MAP_FILE='{mapping.name}'
     mapped = addresses(MappingIdentity(), "src", "openid", "test-realm")
     ok("Project group and domain match all 13 literal addresses without querying user membership",
        list(mapped) == names13 and len(mapped[names13[0]]) == 2 and mapped[names13[1]] == [{"id": "team", "name": "ops"}])
+    exact = MappingIdentity()
+    exact.domain_name = "Default"
+    ok("Default mapping matches lower-case Keystone default domain for all 13 addresses",
+       len(mapped) == 13 and addresses(exact, "src", "openid", "test-realm") == mapped)
+    unrelated = MappingIdentity()
+    unrelated.domain_id = "other-domain"
+    ok("Default alias never leaks same-name groups from a different domain ID",
+       addresses(unrelated, "src", "openid", "test-realm") == {names13[0]: [{"id": "second", "name": "ops"}]})
     ok("Unpinned IdP only reads enabled providers and matching protocol",
        addresses(MappingIdentity(), "src", "openid", "") == mapped)
     settings.pop("MIG_ALERT_OPENID_EMAIL")

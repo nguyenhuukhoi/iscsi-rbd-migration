@@ -37,8 +37,17 @@ def addresses(identity, project_id, protocol, idp):
         actual = group.get("domain") or {}
         if not ref.get("name") or ref["name"] != group.get("name"):
             return False
-        key = "id" if domain.get("id") else "name"
-        return bool(domain.get(key)) and domain[key] == actual.get(key)
+        if domain.get("id"):
+            return domain["id"] == actual.get("id")
+        name = domain.get("name")
+        if not isinstance(name, str) or not name:
+            return False
+        if name == actual.get("name"):
+            return True
+        # Some deployments report "default" for the domain named "Default" in rules.
+        # Only allow this alias on the known default domain, never across tenant domains.
+        return (actual.get("id") == "default" and name.casefold() == "default"
+                and str(actual.get("name")).casefold() == "default")
 
     base = "/OS-FEDERATION/identity_providers"
     if idp:

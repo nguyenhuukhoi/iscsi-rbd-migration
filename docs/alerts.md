@@ -81,7 +81,7 @@ Nếu audit báo `SSLCertVerificationError` trên cổng 25, kiểm tra chế đ
 
 **Dùng OpenID** với `MIG_ALERT_OPENID_EMAIL=1` hoặc bỏ khóa này. Đặt protocol khớp Keystone nguồn. Chỉ đặt `MIG_ALERT_OPENID_IDP` khi cần giới hạn về một ID nhà cung cấp danh tính. Bỏ khóa này để xét mọi IdP dùng protocol đã chọn.
 
-Khi để trống email ở Xác nhận, runner tra các group được gán role trên project nguồn. Với mỗi group, runner tìm đúng `local[].group` trong mapping của protocol đã chọn rồi lấy danh sách email trong `remote[].any_one_of` của cùng rule. Tên group cần đi kèm domain nếu không dùng ID.
+Khi để trống email ở Xác nhận, runner tra các group được gán role trên project nguồn. Với mỗi group, runner tìm đúng `local[].group` trong mapping của protocol đã chọn rồi lấy danh sách email trong `remote[].any_one_of` của cùng rule. Tên group cần đi kèm domain nếu không dùng ID. Khi Keystone trả domain có ID `default`, runner chấp nhận tên `Default` và `default` tương đương. Tên group và ID vẫn phải khớp chính xác.
 
 Ví dụ một rule trong danh sách `rules` của Keystone nguồn.
 
