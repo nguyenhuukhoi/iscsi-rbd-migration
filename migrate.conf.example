@@ -72,13 +72,30 @@
 #MIG_ALERT_OPENID_EMAIL=1
 #MIG_ALERT_OPENID_PROTOCOL=openid
 #MIG_ALERT_OPENID_IDP=example-idp
-# Bỏ phần SMTP_USER/PASSWORD cho relay nội bộ không xác thực. Không dùng plain với mật khẩu.
+#
+# SMTP — chỉ bỏ dấu # ở các dòng cấu hình của MỘT mẫu bên dưới.
+# Nếu bỏ MIG_ALERT_SMTP_SECURITY, runner dùng starttls kể cả khi đặt cổng 25.
+# Nếu bỏ MIG_ALERT_SMTP_PORT, cổng mặc định theo chế độ là starttls 587, ssl 465, plain 25.
+#
+# Mẫu 1 — SMTP có STARTTLS. Dùng tên máy khớp chứng chỉ của relay.
+# Nếu relay dùng STARTTLS trên cổng 25, đổi 587 thành 25 và giữ starttls.
+# Nếu không cần đăng nhập, bỏ cả MIG_ALERT_SMTP_USER và MIG_ALERT_SMTP_PASSWORD.
 #MIG_ALERT_SMTP_RELAY=smtp.example.org
 #MIG_ALERT_SMTP_PORT=587
 #MIG_ALERT_SMTP_SECURITY=starttls
 #MIG_ALERT_EMAIL_FROM=migration@example.org
 #MIG_ALERT_SMTP_USER=migration@example.org
 #MIG_ALERT_SMTP_PASSWORD='REPLACE_ME'
+#
+# Mẫu 2 — relay nội bộ cổng 25, không xác thực, không mã hóa.
+# Chỉ dùng khi relay và chính sách mạng cho phép. Không đặt user hay password.
+#MIG_ALERT_SMTP_RELAY=relay.internal.example.org
+#MIG_ALERT_SMTP_PORT=25
+#MIG_ALERT_SMTP_SECURITY=plain
+#MIG_ALERT_EMAIL_FROM=migration@example.org
+#
+# Telegram và người nhận. Muốn nhận lỗi Plan qua email, đặt MIG_ALERT_ADMIN_EMAILS.
+# Sau khi sửa migrate.conf, chờ runner rảnh rồi chạy systemctl restart migui-runner.
 #MIG_ALERT_TELEGRAM_TOKEN='123456789:REPLACE_ME'
 #MIG_ALERT_TELEGRAM_PROXY=http://proxy.example.org:80
 #MIG_ALERT_ADMIN_EMAILS=admin@example.org,oncall@example.org

@@ -375,7 +375,7 @@ MIG_ALERT_DEFAULT_CHATS=-1002222222222
 ALERT_MAP_FILE=/opt/mig/alert-map.conf
 ```
 
-- `MIG_ALERT_SMTP_RELAY` là hostname hoặc IP relay, `MIG_ALERT_EMAIL_FROM` là địa chỉ người gửi. Dùng `starttls` (587) hoặc `ssl` (465). Relay nội bộ tin cậy không đăng nhập có thể dùng `plain` (25), bỏ user và password. SMTP giả lập trong lab dùng `127.0.0.1`, cổng `18025`, `plain`.
+- `MIG_ALERT_SMTP_RELAY` là hostname hoặc IP relay, `MIG_ALERT_EMAIL_FROM` là địa chỉ người gửi. Nếu bỏ `MIG_ALERT_SMTP_SECURITY`, runner dùng `starttls` kể cả khi đặt `MIG_ALERT_SMTP_PORT=25`. Cổng mặc định khi không khai báo là 587 cho `starttls`, 465 cho `ssl` và 25 cho `plain`. Xem [mẫu relay cổng 25](docs/alerts.md#relay-smtp-cổng-25) trong hướng dẫn và hai lựa chọn trong [migrate.conf.example](migrate.conf.example). SMTP giả lập trong lab dùng `127.0.0.1`, cổng `18025`, `plain`.
 - `MIG_ALERT_TELEGRAM_TOKEN` là token bot. Bỏ proxy nếu truy cập trực tiếp. Proxy HTTP chỉ dùng cho Telegram, qua CONNECT tới `api.telegram.org:443`. Giữ dấu âm của Chat ID nhóm.
 - `MIG_ALERT_ADMIN_EMAILS` và `MIG_ALERT_ADMIN_CHATS` chỉ nhận `PLAN-FAIL`. Bỏ các khóa và người nhận của kênh không dùng.
 - Tiêu đề bắt đầu bằng `[migrate]`. Với migrate và rollback, danh sách nhập ở Xác nhận ghi đè riêng từng kênh.

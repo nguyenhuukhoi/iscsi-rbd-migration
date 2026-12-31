@@ -60,6 +60,23 @@ MIG_ALERT_DEFAULT_CHATS=-1002222222222
 - **Chỉ dùng một kênh** — bỏ toàn bộ khóa gửi và danh sách admin, mặc định của kênh còn lại. Đặt `-` ở cột tương ứng trong file map. Runner kiểm tra cả hai cột ngay cả khi bật OpenID.
 - **Bảo mật** — giữ file thuộc root, quyền `0600`. Không đưa token, mật khẩu thật vào Git hoặc ảnh chụp màn hình.
 
+#### Relay SMTP cổng 25
+
+**Chỉ đặt `MIG_ALERT_SMTP_PORT=25` thì runner vẫn dùng STARTTLS.** Nếu relay hỗ trợ STARTTLS trên cổng 25, giữ `MIG_ALERT_SMTP_SECURITY=starttls` và đổi cổng ở mẫu trên thành 25. Bỏ cả `MIG_ALERT_SMTP_USER` và `MIG_ALERT_SMTP_PASSWORD` nếu relay không yêu cầu đăng nhập.
+
+Nếu relay nội bộ cho phép gửi thư không mã hóa và chính sách mạng cho phép, **thay toàn bộ khối SMTP** ở trên bằng mẫu sau. Không giữ lại user hoặc password. Thay hostname và địa chỉ gửi bằng giá trị thực tế.
+
+```ini
+MIG_ALERT_SMTP_RELAY=relay.internal.example.org
+MIG_ALERT_SMTP_PORT=25
+MIG_ALERT_SMTP_SECURITY=plain
+MIG_ALERT_EMAIL_FROM=migration@example.org
+```
+
+Giữ `MIG_ALERT_ADMIN_EMAILS` để nhận lỗi Plan. Sau khi sửa, [khởi động lại runner khi rảnh](#4-áp-dụng-thay-đổi).
+
+Nếu audit báo `SSLCertVerificationError` trên cổng 25, kiểm tra chế độ TLS, tên relay trên chứng chỉ, thời hạn và chuỗi CA mà máy runner tin cậy. Nếu relay yêu cầu TLS, hãy sửa lỗi chứng chỉ và giữ `starttls`.
+
 ### 2. Chọn nguồn email
 
 **Dùng OpenID** với `MIG_ALERT_OPENID_EMAIL=1` hoặc bỏ khóa này. Đặt protocol khớp Keystone nguồn. Chỉ đặt `MIG_ALERT_OPENID_IDP` khi cần giới hạn về một ID nhà cung cấp danh tính. Bỏ khóa này để xét mọi IdP dùng protocol đã chọn.
