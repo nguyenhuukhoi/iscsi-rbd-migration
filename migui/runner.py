@@ -653,7 +653,7 @@ class Runner:
             if row.get("result") == "PLAN-FAIL":
                 self.alerts.send(self.alerts.admin, "Dry run failed", kind, info.get("name") or ident,
                                  ident, operator, session=session, source=(info.get("project") or {}).get("src"),
-                                 routes={"emails": "admin", "chats": "admin"})
+                                 project_id=info.get("project_id"), routes={"emails": "admin", "chats": "admin"})
             elif row.get("result") not in ("PLAN-OK", "READY"):
                 self.audit("alert-skipped", session=session, event="Plan", kind=kind, ident=ident,
                            channel="both", reason="not_plan_fail", result=row.get("result"))

@@ -2,6 +2,8 @@
 import json
 import os
 import sys
+import re
+import time
 
 
 def addresses(identity, project_id, protocol, idp):
@@ -19,7 +21,9 @@ def addresses(identity, project_id, protocol, idp):
     filters = {"protocol_id": protocol}
     if idp:
         filters["idp_id"] = idp
-    emails = []
+    recipients = {}
+    groups = {}
+    started = time.monotonic()
     for user in rows("/users", "users", filters):
         if user.get("enabled") is not True or not user.get("email"):
             continue
@@ -31,9 +35,30 @@ def addresses(identity, project_id, protocol, idp):
             if ((role.get("user") or {}).get("id") == uid and
                     ((role.get("scope") or {}).get("project") or {}).get("id") == project_id and
                     (role.get("links") or {}).get("membership")):
-                emails.append(user["email"])
-                break
-    return emails
+                # Only groups that grant this user a role on this project belong in the log.
+                # Never follow the URL returned by Keystone. Extract the group ID only.
+                member = str(role["links"]["membership"])
+                match = re.search(r"/groups/([A-Za-z0-9_-]+)/users/([^/?#]+)/?(?:[?#].*)?$", member)
+                bucket = recipients.setdefault(user["email"], {})
+                if match and match[2] == uid:
+                    gid = match[1]
+                    bucket[gid] = groups.setdefault(gid, {"id": gid, "name": None})
+
+    # Names are optional. Prefer dispatching with IDs if the lookup budget is nearly spent.
+    deadline = min(started + 38, time.monotonic() + 4)
+    for gid, group in groups.items():
+        if time.monotonic() >= deadline:
+            break
+        try:
+            response = identity.get("/groups/" + gid, timeout=2)
+            response.raise_for_status()
+            record = response.json()["group"]
+            if record.get("id") == gid and isinstance(record.get("name"), str):
+                group["name"] = record["name"]
+        except Exception:
+            # Group read permission is independent of role assignment visibility.
+            continue
+    return {email: list(by_id.values()) for email, by_id in recipients.items()}
 
 
 def main():

@@ -60,7 +60,8 @@ Runner chạy [oidc.py](../migui/oidc.py) bằng Python của venv migrate với
 1. Lấy `/users` với `protocol_id` và tùy chọn `idp_id`. Chỉ xét user đang bật và có email đã lưu.
 2. Với từng user, gọi `/role_assignments` với `user.id`, `scope.project.id` và `effective=true`.
 3. Chấp nhận khi bản ghi trả về khớp cả user và project, đồng thời có `links.membership` chứng minh quyền qua group. Chỉ có role trực tiếp hoặc thuộc group có quyền trên project khác đều không đủ.
-4. Loại email trùng và kiểm tra danh sách. Nếu một địa chỉ sai định dạng hoặc danh sách vượt giới hạn 50, bỏ cả danh sách và cảnh báo. Không tự chọn 50 người đầu.
+4. Lấy ID group từ `links.membership` của từng quyền phù hợp, gộp theo email và loại group trùng. Runner thử đọc tên từng group qua `/groups/{id}` trong thời gian còn lại của truy vấn. Thiếu quyền đọc tên thì dùng ID trong journal. Các group không được lưu vào audit hoặc nội dung thông báo.
+5. Loại email trùng và kiểm tra danh sách. Nếu một địa chỉ sai định dạng hoặc danh sách vượt giới hạn 50, bỏ cả danh sách và cảnh báo. Không tự chọn 50 người đầu.
 
 Ví dụ, rule của IdP ánh xạ email vào `local.user.email` và đưa user vào group `team-a`. Khi group có role trên project A, user đủ điều kiện nhận tin của A. Nếu user chỉ có role trực tiếp trên B, user không nhận tin của B qua OpenID.
 

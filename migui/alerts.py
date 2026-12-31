@@ -83,13 +83,15 @@ def failure_detail(exc):
     return detail
 
 
-def delivery_log(state, attempt, address, **result):
+def delivery_log(state, attempt, address, *, project_id=None, groups=None, **result):
     """One flushed stderr line per actual attempt or outcome, separate from shared audit."""
     try:
         entry = dict(state=state, alert_id=attempt["alert_id"], job=attempt["job"],
                      ident=attempt["ident"], route=attempt["route"], to=address,
                      channel="telegram" if attempt["channel"] == "chats" else "email",
                      subject=attempt["event"], **result)
+        if attempt["channel"] == "emails":
+            entry.update(source_project=attempt["source"], source_project_id=project_id, groups=groups or [])
         print("migui-alert " + dumps(scrub_obj(entry)), file=sys.stderr, flush=True)
     except (OSError, ValueError, RuntimeError):
         # A broken stderr stream must not interrupt the delivery worker.
@@ -175,15 +177,19 @@ class Alerts:
         if key not in cache:
             reason = "no eligible OpenID email"
             try:
-                emails = self.recipients({"emails": list(dict.fromkeys(self.lookup(project_id)))})["emails"]
+                found = self.lookup(project_id)
+                emails = self.recipients({"emails": list(found)})["emails"]
+                groups = {address.lower(): {} for address in emails}
+                for address, records in found.items():
+                    groups[address.lower()].update((g["id"], g) for g in records)
             except Exception as exc:
-                emails, reason = [], "Keystone lookup failed: " + type(exc).__name__
-            cache[key] = (emails, reason)
-        emails, reason = cache[key]
+                emails, groups, reason = [], {}, "Keystone lookup failed: " + type(exc).__name__
+            cache[key] = (emails, groups, reason)
+        emails, groups, reason = cache[key]
         if not emails and job not in cache.setdefault("warned_jobs", set()):
             self.audit("alert-warning", **context, reason=reason, source_project_id=project_id)
             cache["warned_jobs"].add(job)
-        return emails
+        return emails, groups
 
     def send(self, targets, event, kind, name, ident, operator, job=None, rc=None, source=None,
              project_id=None, cache=None, *, routes, session=None):
@@ -223,26 +229,28 @@ class Alerts:
             try:
                 for channel, detail in channels.items():
                     addresses = targets[channel]
+                    groups = {}
                     if detail["route"] == "openid":
-                        addresses = self.openid_emails(cache, project_id, detail)
+                        addresses, groups = self.openid_emails(cache, project_id, detail)
                         if not addresses:
                             self.audit("alert-skipped", **detail, count=0, reason="openid_unavailable")
                             continue
                     deliver = self._telegram if channel == "chats" else self._email
                     for index, address in enumerate(addresses, 1):
                         attempt = dict(detail, recipient_index=index, count=len(addresses))
-                        delivery_log("sending", attempt, address)
+                        journal = dict(project_id=project_id, groups=list(groups.get(address.lower(), {}).values()))
+                        delivery_log("sending", attempt, address, **journal)
                         started = time.monotonic()
                         try:
                             result = deliver(address, title, body)
                         except Exception as exc:
                             failure = failure_detail(exc)
                             reason = exc.reason if isinstance(exc, TelegramError) else None
-                            delivery_log("failed", attempt, address, **failure, reason=reason,
+                            delivery_log("failed", attempt, address, **journal, **failure, reason=reason,
                                          elapsed_ms=round((time.monotonic() - started) * 1000))
                             self.audit("alert-failed", **attempt, **failure)
                         else:
-                            delivery_log("sent", attempt, address, **result,
+                            delivery_log("sent", attempt, address, **journal, **result,
                                          elapsed_ms=round((time.monotonic() - started) * 1000))
                             self.audit("alert-sent", **attempt)
             finally:

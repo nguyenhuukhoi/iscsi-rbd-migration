@@ -158,6 +158,14 @@ migui-alert {"alert_id":"a1","channel":"email","state":"sending","subject":"[mig
 migui-alert {"alert_id":"a1","channel":"email","state":"sent","smtp_code":250,"elapsed_ms":140,"to":"admin@example.org"}
 ```
 
+Với email, các dòng `sending`, `sent` và `failed` đều có tên và ID project nguồn nếu runner lấy được. Ví dụ rút gọn cho một email OpenID trong đợt migrate.
+
+```json
+{"channel":"email","state":"sent","route":"openid","to":"ops@example.org","source_project":"finance","source_project_id":"p1","groups":[{"id":"g1","name":"Finance Ops"},{"id":"g2","name":"On-call"}],"smtp_code":250}
+```
+
+`groups` chỉ liệt kê các group cấp quyền trên project nguồn cho người nhận đó. Nếu nhiều group cùng cấp quyền, runner vẫn gửi một thư cho địa chỉ này. Khi không tra được tên group, log giữ ID và ghi `name: null`. Với admin, email nhập tay, file map hoặc mặc định, runner ghi `groups: []` vì các nguồn này không tra quyền OpenID.
+
 `sent` nghĩa là dịch vụ đã chấp nhận yêu cầu. Telegram có thể trả thêm `message_id`. SMTP được relay chấp nhận vẫn có thể bị lọc ở bước phát thư. Khi không thấy `sending`, tra audit để kiểm tra có sự kiện, có người nhận và có bị bỏ qua hay không.
 
 **Quyền riêng tư** — journal ghi đầy đủ email và Chat ID của từng người nhận. Giới hạn quyền xem journal và che các trường này trước khi chia sẻ. Runner không ghi token, mật khẩu, nội dung tin hay toàn bộ phản hồi API. Trường `reason` chỉ hiển thị một số thông báo Telegram đã biết.

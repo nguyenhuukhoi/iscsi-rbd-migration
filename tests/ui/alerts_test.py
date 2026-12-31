@@ -101,6 +101,7 @@ ALERT_MAP_FILE='{mapping.name}'
         ok("Runner journal pairs SMTP start and acceptance with actual admin and subject",
            len(dry) == 4 and [d["state"] for d in dry] == ["sending", "sent"] * 2
            and dry[0]["alert_id"] == dry[1]["alert_id"] and dry[0]["to"] == admin
+           and all(d["source_project"] == "admin" and not d["groups"] for d in dry)
            and dry[1]["smtp_code"] == 250 and dry[1]["elapsed_ms"] >= 0)
         records = [r for r in s.audit_lines() if r["action"].startswith("alert-")]
         events = [r["detail"] for r in records if r["action"] == "alert-sent"]
@@ -231,11 +232,15 @@ ALERT_MAP_FILE='{mapping.name}'
            and audit[-1][1]["alert_id"] == audit[0][1]["alert_id"])
     # Model Keystone responses after mapping_engine, without calling a live IdP.
     class Identity:
-        def get(self, path, params):
+        def get(self, path, params=None, timeout=None):
             if path == "/users":
                 assert params == {"protocol_id": "openid", "idp_id": "test-realm"}
                 data = {"users": [{"id": u, "enabled": u != "disabled", "email": u + "@example.org"}
                                   for u in ("member", "direct", "disabled", "elsewhere")]}
+            elif path == "/groups/team":
+                data = {"group": {"id": "team", "name": "Finance"}}
+            elif path == "/groups/unreadable":
+                raise PermissionError()
             else:
                 assert path == "/role_assignments" and params["effective"] == "true"
                 uid = params["user.id"]
@@ -244,38 +249,55 @@ ALERT_MAP_FILE='{mapping.name}'
                 links = {} if uid == "direct" else {"membership": "/groups/team/users/" + uid}
                 data = {"role_assignments": [{"user": {"id": uid}, "scope": {"project": {"id": pid}},
                                               "links": links}]}
+                if uid == "member":
+                    role = data["role_assignments"][0]
+                    data["role_assignments"].extend([
+                        role, dict(role, links={"membership": "https://example.org/v3/groups/unreadable/users/member"}),
+                        dict(role, scope={"project": {"id": "other"}}, links={"membership": "/groups/private/users/member"})])
             from unittest.mock import Mock
             response = Mock()
             response.json.return_value = data
             return response
 
     found = addresses(Identity(), "src", "openid", "test-realm")
-    ok("Only enabled OpenID members with a group-derived role on the source project", found == ["member@example.org"])
+    ok("Only enabled OpenID members with a group-derived role on the source project", found == {
+        "member@example.org": [{"id": "team", "name": "Finance"}, {"id": "unreadable", "name": None}] })
     settings.pop("MIG_ALERT_OPENID_EMAIL")
     logs = []
     alerts = Alerts(lambda action, **kw: logs.append((action, kw)), settings)
     cohort, routes = alerts.resolve("admin", {}, projects)
     ok("Default OpenID suppresses mapped email but preserves mapped Telegram", cohort == {"emails": [], "chats": ["-400"]})
     cache = {}
-    with patch.object(alerts, "lookup", return_value=found) as lookup, patch.object(alerts, "_telegram", return_value={}) as telegram, \
+    with patch("sys.stderr", new_callable=io.StringIO) as journal, \
+            patch.object(alerts, "lookup", return_value=found) as lookup, \
+            patch.object(alerts, "_telegram", return_value={}) as telegram, \
             patch.object(alerts, "_email", return_value={}) as mail:
         for event in ("Migrate started", "Migrate complete"):
-            alerts.send(cohort, event, "vm", "app01", VM1, "test", job="job1", project_id="src", cache=cache, routes=routes)
+            alerts.send(cohort, event, "vm", "app01", VM1, "test", job="job1", source="finance", project_id="src", cache=cache, routes=routes)
         alerts.pending.join()
         ok("Resolved once per source per batch, sends both events", lookup.call_count == 1 and
-           [c.args[0] for c in mail.call_args_list] == found * 2)
-        lookup.return_value = []
+           [c.args[0] for c in mail.call_args_list] == list(found) * 2)
+        entries = [json.loads(line.split(" ", 1)[1]) for line in journal.getvalue().splitlines()]
+        smtp = [d for d in entries if d["channel"] == "email"]
+        ok("Email journal records each qualifying group and source on both events, outside audit and Telegram",
+           len(smtp) == 4 and all(d["source_project"] == "finance" and d["source_project_id"] == "src"
+                                  and d["groups"] == found["member@example.org"] for d in smtp)
+           and all("groups" not in d for d in entries if d["channel"] == "telegram") and "Finance" not in str(logs))
+        lookup.return_value = {}
         alerts.send(cohort, "Rollback started", "rollback", "app01", VM1, "test", job="job2", project_id="empty", cache=cache, routes=routes)
         lookup_error, overrides = alerts.resolve("admin", {"emails": ["manual@example.org"]}, projects)
         alerts.pending.join()
         lookup.side_effect = RuntimeError("do not log this")
         alerts.send(cohort, "Migrate failed", "vm", "app01", VM1, "test", job="job3", project_id="err", cache=cache, routes=routes)
-        alerts.send(lookup_error, "Rollback complete", "rollback", "app01", VM1, "test", job="job4", project_id="src", cache={}, routes=overrides)
+        alerts.send(lookup_error, "Rollback complete", "rollback", "app01", VM1, "test", job="job4", source="finance", project_id="src", cache=cache, routes=overrides)
         alerts.pending.join()
         ok("Empty and failed lookups warn, no fallback, Telegram unaffected, manual email wins",
            telegram.call_count == 5 and mail.call_count == 3 and mail.call_args.args[0] == "manual@example.org"
            and [kw["job"] for action, kw in logs if action == "alert-warning"] == ["job2", "job3"]
            and "do not log this" not in str(logs))
+        entries = [json.loads(line.split(" ", 1)[1]) for line in journal.getvalue().splitlines()]
+        ok("Manual email does not reuse OpenID groups from the same project",
+           entries[-1]["to"] == "manual@example.org" and entries[-1]["groups"] == [])
         ok("OpenID no result is visible per event and Telegram still sends",
            [kw["job"] for action, kw in logs if action == "alert-skipped" and kw["route"] == "openid"]
            == ["job2", "job3"] and any(kw["route"] == "project_map" for action, kw in logs if action == "alert-sent"))
