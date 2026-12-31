@@ -106,6 +106,18 @@ ssh -N -L 8787:127.0.0.1:8787 operator@192.0.2.20
 
 Giữ cửa sổ SSH mở, vào [http://127.0.0.1:8787/](http://127.0.0.1:8787/) và đăng nhập. Chạy Doctor → Chọn → Tùy chọn → Plan → Xác nhận → Chạy. Xem [hướng dẫn thao tác](UI.md).
 
+#### Nhập Telegram Chat ID
+
+Sau khi [cấu hình bot trên runner](DEPLOY.md#email-và-telegram), vào **Xác nhận → Nhận thông báo → Telegram Chat ID** khi migrate hoặc rollback. Giữ nguyên dấu của ID do Telegram cấp.
+
+| Người nhận | Ví dụ nhập trên UI |
+|---|---|
+| Cá nhân (số dương) | `123456789` |
+| Nhóm (số âm) | `-1001234567890` |
+| Cả cá nhân và nhóm | `123456789, -1001234567890` |
+
+Để trống ô để dùng cấu hình theo project nguồn. Dấu `-` đứng riêng chỉ dùng trong `alert-map.conf` để lấy mặc định của kênh. Danh sách nhập tay áp dụng cho cả đợt và được nhớ trong phiên. Lỗi Plan luôn dùng danh sách admin riêng. Xem [hướng dẫn thông báo](docs/alerts.md).
+
 ### Đổi cổng Web UI
 
 Ví dụ đổi cổng nghe trên host convert sang **9090**. Chọn cổng còn trống. Trên host convert, chạy lệnh sau để sửa cấu hình systemd của web.

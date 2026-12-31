@@ -126,7 +126,9 @@ File `/opt/mig/migrate.conf`, hoặc env `MIG_CONF`, chỉ là dữ liệu `KEY=
 | `SRC_PROJECT` | Scope nguồn volume đơn/rollback | Rỗng; selector đặt theo đối tượng |
 | `DST_PROJECT` | Scope đích volume đơn/rollback | Rỗng; selector đặt theo map |
 | `PROJECT_MAP_FILE` | File map project | Rỗng: giữ tên |
-| `ALERT_MAP_FILE` | [Chat ID và email khi tắt OpenID theo project nguồn](DEPLOY.md#email-và-telegram) cho web UI | Rỗng, dùng mặc định từng kênh |
+| `MIG_ALERT_ADMIN_CHATS` | Chat ID nhận lỗi Plan. Cá nhân dùng số dương, nhóm dùng số âm. Ví dụ `123456789,-1001234567890` | Rỗng, không gửi Telegram khi Plan lỗi |
+| `MIG_ALERT_DEFAULT_CHATS` | Chat ID mặc định cho migrate và rollback khi ô Xác nhận trống và project không có danh sách riêng | Rỗng, không có người nhận mặc định |
+| `ALERT_MAP_FILE` | [Chat ID và email khi tắt OpenID theo project nguồn](DEPLOY.md#email-và-telegram) cho web UI. Trong file, `-` đứng riêng nghĩa là dùng mặc định của kênh. [Trên UI](README.md#nhập-telegram-chat-id), để trống ô để tra cấu hình | Rỗng, bỏ qua bước tra file map |
 | `FLAVOR_MAP_FILE` | File map cho `--flavor-fallback` | Rỗng |
 | `MIG_AZ` | Compute AZ | Rỗng |
 | `MIG_VOLUME_AZ` | Cinder AZ | Rỗng: theo compute AZ |
