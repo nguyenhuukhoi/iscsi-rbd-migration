@@ -193,7 +193,7 @@ class Alerts:
             cache["warned_jobs"].add(job)
         return emails, groups
 
-    def send(self, targets, event, kind, name, ident, operator, job=None, rc=None, source=None,
+    def send(self, targets, event, kind, name, ident, job=None, rc=None, source=None,
              project_id=None, cache=None, *, routes, session=None):
         title = "[migrate] " + event
         context = dict(alert_id=secrets.token_hex(8), job=job, session=session, event=title,
@@ -213,8 +213,8 @@ class Alerts:
             self.audit("alert-triggered", **detail, count=None if lookup else len(targets[channel]))
         if not channels:
             return
-        body = "%s\n%s: %s\nID: %s\nOperator: %s\n%s" % (
-            title, kind, " ".join(str(name).split())[:180], ident, operator, utc())
+        body = "%s\n%s: %s\nID: %s\n%s" % (
+            title, kind, " ".join(str(name).split())[:180], ident, utc())
         if source:
             body += "\nSource project: " + str(source)
         if job:

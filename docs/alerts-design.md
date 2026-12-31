@@ -42,7 +42,7 @@ Mọi tiêu đề đều có tiền tố `[migrate]`. Bảng dưới ghi phần 
 
 Plan thành công, đóng hộp thoại và job `SKIPPED` không phát tin. Lỗi khiến Plan dừng trước khi trả về dòng `PLAN-FAIL` cũng không kích hoạt thông báo này. Hook `MIG_EVENT` hoạt động độc lập. Nếu cấu hình cả hai đường gửi đến cùng địa chỉ, người nhận có thể nhận tin trùng.
 
-Nội dung gồm sự kiện, loại, tên, ID tài nguyên, người thao tác và thời gian UTC. Runner bổ sung project nguồn, mã job và mã thoát khi có. Mỗi địa chỉ nhận một thư riêng.
+Nội dung gồm sự kiện, loại, tên, ID tài nguyên và thời gian UTC. Email và Telegram không hiển thị tên người thao tác. Runner bổ sung project nguồn, mã job và mã thoát khi có. Mỗi địa chỉ nhận một thư riêng.
 
 ## Quy tắc chọn người nhận
 

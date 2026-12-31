@@ -652,7 +652,7 @@ class Runner:
         for (ident, ip), info, row in zip(items, known, rows):
             if row.get("result") == "PLAN-FAIL":
                 self.alerts.send(self.alerts.admin, "Dry run failed", kind, info.get("name") or ident,
-                                 ident, operator, session=session, source=(info.get("project") or {}).get("src"),
+                                 ident, session=session, source=(info.get("project") or {}).get("src"),
                                  project_id=info.get("project_id"), routes={"emails": "admin", "chats": "admin"})
             elif row.get("result") not in ("PLAN-OK", "READY"):
                 self.audit("alert-skipped", session=session, event="Plan", kind=kind, ident=ident,
@@ -1131,7 +1131,7 @@ class Runner:
         action = "Rollback" if j.kind == "rollback" else "Migrate"
         source = (j.projects or {}).get("src")
         targets, routes = self.alerts.resolve(source, b.recipients, b.alert_map)
-        self.alerts.send(targets, action + " " + status, j.kind, j.name, j.ident, j.operator,
+        self.alerts.send(targets, action + " " + status, j.kind, j.name, j.ident,
                          job=j.id, rc=j.rc, source=source, project_id=getattr(j, "source_project_id", None),
                          cache=b.openid_cache, routes=routes, session=j.session)
 

@@ -19,6 +19,7 @@ from migui.oidc import addresses
 from migratetool.config import parse_conf_file
 
 messages = []
+bodies = []
 
 
 class Sink(socketserver.StreamRequestHandler):
@@ -36,6 +37,7 @@ class Sink(socketserver.StreamRequestHandler):
                         break
                     lines.append(part)
                 msg = email.message_from_bytes(b"".join(lines))
+                bodies.append(msg.get_payload(decode=True))
                 messages.append((msg["To"], msg["Subject"]))
             self.wfile.write(b"250 ok\r\n")
 
@@ -95,6 +97,8 @@ ALERT_MAP_FILE='{mapping.name}'
         s.wait(lambda: len(messages) >= len(expected), "SMTP deliveries", secs=8)
         ok("Dry-run errors only to admin, migrate/rollback only to confirmed recipients",
            messages == expected and job["state"] == "FAIL", messages)
+        ok("Plan, migration and rollback emails keep resource IDs and omit operator",
+           len(bodies) == len(expected) and all(b"ID: " in body and b"Operator:" not in body for body in bodies))
         with open(s.runner_log.name) as log:
             journal = [json.loads(line.split(" ", 1)[1]) for line in log if line.startswith("migui-alert ")]
         dry = [d for d in journal if d["subject"] == "[migrate] Dry run failed" and d["ident"] == VM2]
@@ -179,20 +183,23 @@ ALERT_MAP_FILE='{mapping.name}'
         conn = https.return_value
         conn.getresponse.return_value.status = 200
         conn.getresponse.return_value.read.return_value = b'{"ok":true,"result":{"message_id":123,"text":"hidden"}}'
-        transport.send(chat, "Migrate started", "vm", "app01", VM1, "test", routes=manual)
+        transport.send(chat, "Migrate started", "vm", "app01", VM1, routes=manual)
         transport.pending.join()
         entries = [json.loads(line.split(" ", 1)[1]) for line in journal.getvalue().splitlines()]
         ok("Telegram journal identifies each destination and receipt",
            [d["state"] for d in entries] == ["sending", "sent"] * 2 and entries[0]["to"] == "-100123"
            and entries[1]["http_status"] == 200 and entries[1]["message_id"] == 123
            and entries[3]["to"] == "456" and "hidden" not in journal.getvalue())
+        texts = [json.loads(c.args[2])["text"] for c in conn.request.call_args_list]
+        ok("Telegram keeps resource ID and omits operator",
+           len(texts) == 2 and all(VM1 in body and "Operator:" not in body for body in texts))
         ok("Telegram sends once per signed chat ID", [json.loads(c.args[2])["chat_id"]
            for c in conn.request.call_args_list] == ["-100123", "456"])
         ok("Telegram TLS tunnel targets port 443", conn.set_tunnel.call_args.args == ("api.telegram.org", 443))
         audit = []
         transport.audit = lambda *a, **kw: audit.append((a, kw))
         conn.request.side_effect = [OSError("123:dummy"), None]
-        transport.send(chat, "Migrate failed", "vm", "app01", VM1, "test", routes=manual)
+        transport.send(chat, "Migrate failed", "vm", "app01", VM1, routes=manual)
         transport.pending.join()
         ok("Delivery failure is isolated and audit omits secrets", conn.request.call_count == 4 and
            [a[0][0] for a in audit] == ["alert-triggered", "alert-skipped", "alert-failed", "alert-sent"]
@@ -207,7 +214,7 @@ ALERT_MAP_FILE='{mapping.name}'
         tls.verify_code = 20
         with patch.object(transport, "_email", side_effect=[
                 smtplib.SMTPRecipientsRefused({"private@example.org": (550, b"hidden")}), tls]):
-            transport.send(dict(targets, chats=["-100123"]), "Migrate failed", "vm", "app01", VM1, "test",
+            transport.send(dict(targets, chats=["-100123"]), "Migrate failed", "vm", "app01", VM1,
                            routes=manual)
             transport.pending.join()
         ok("Journal includes failure codes, never token, body or SMTP error text",
@@ -219,14 +226,14 @@ ALERT_MAP_FILE='{mapping.name}'
            and failures[2]["verify_code"] == 20 and not any(s in str(audit) for s in
                ("123:dummy", "@example.org", "-100123", "hidden")))
         audit.clear()
-        transport.send({"emails": [], "chats": []}, "Dry run failed", "vm", "app01", VM1, "test",
+        transport.send({"emails": [], "chats": []}, "Dry run failed", "vm", "app01", VM1,
                        routes={"emails": "admin", "chats": "admin"})
         ok("No admin recipient is explicit for both channels",
            len(audit) == 2 and all(a[0] == "alert-skipped" and kw["reason"] == "no_recipients" for a, kw in audit))
         audit.clear()
         import queue
         with patch.object(transport.pending, "put_nowait", side_effect=queue.Full):
-            transport.send(chat, "Migrate started", "vm", "app01", VM1, "test", routes=manual)
+            transport.send(chat, "Migrate started", "vm", "app01", VM1, routes=manual)
         ok("Queue full is correlated with triggered channel",
            audit[-1][0][0] == "alert-dropped" and audit[-1][1]["reason"] == "queue_full"
            and audit[-1][1]["alert_id"] == audit[0][1]["alert_id"])
@@ -284,7 +291,7 @@ ALERT_MAP_FILE='{mapping.name}'
         selected["chats"] = []
         batch_cache = {}
         for event in ("Migrate started", "Migrate failed"):
-            configured.send(selected, event, "vm", "app01", VM1, "test", source="admin", project_id="src",
+            configured.send(selected, event, "vm", "app01", VM1, source="admin", project_id="src",
                             job="example", cache=batch_cache, routes=selected_routes)
         configured.pending.join()
         ok("Mapping mode passes through runner and delivers 13 distinct emails per event",
@@ -302,7 +309,7 @@ ALERT_MAP_FILE='{mapping.name}'
             patch.object(alerts, "_telegram", return_value={}) as telegram, \
             patch.object(alerts, "_email", return_value={}) as mail:
         for event in ("Migrate started", "Migrate complete"):
-            alerts.send(cohort, event, "vm", "app01", VM1, "test", job="job1", source="finance", project_id="src", cache=cache, routes=routes)
+            alerts.send(cohort, event, "vm", "app01", VM1, job="job1", source="finance", project_id="src", cache=cache, routes=routes)
         alerts.pending.join()
         ok("Resolved once per source per batch, sends both events", lookup.call_count == 1 and
            [c.args[0] for c in mail.call_args_list] == list(found) * 2)
@@ -313,12 +320,12 @@ ALERT_MAP_FILE='{mapping.name}'
                                   and d["groups"] == found[names13[0]] for d in smtp)
            and all("groups" not in d for d in entries if d["channel"] == "telegram") and "second" not in str(logs))
         lookup.return_value = {}
-        alerts.send(cohort, "Rollback started", "rollback", "app01", VM1, "test", job="job2", project_id="empty", cache=cache, routes=routes)
+        alerts.send(cohort, "Rollback started", "rollback", "app01", VM1, job="job2", project_id="empty", cache=cache, routes=routes)
         lookup_error, overrides = alerts.resolve("admin", {"emails": ["manual@example.org"]}, projects)
         alerts.pending.join()
         lookup.side_effect = RuntimeError("do not log this")
-        alerts.send(cohort, "Migrate failed", "vm", "app01", VM1, "test", job="job3", project_id="err", cache=cache, routes=routes)
-        alerts.send(lookup_error, "Rollback complete", "rollback", "app01", VM1, "test", job="job4", source="finance", project_id="src", cache=cache, routes=overrides)
+        alerts.send(cohort, "Migrate failed", "vm", "app01", VM1, job="job3", project_id="err", cache=cache, routes=routes)
+        alerts.send(lookup_error, "Rollback complete", "rollback", "app01", VM1, job="job4", source="finance", project_id="src", cache=cache, routes=overrides)
         alerts.pending.join()
         ok("Empty and failed lookups warn, no fallback, Telegram unaffected, manual email wins",
            telegram.call_count == 5 and mail.call_count == 3 and mail.call_args.args[0] == "manual@example.org"
