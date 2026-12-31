@@ -1,4 +1,5 @@
 """Runner-only notifications. Only the service journal includes delivery destinations."""
+import html
 import http.client
 import json
 import os
@@ -98,6 +99,35 @@ def delivery_log(state, attempt, address, *, project_id=None, groups=None, **res
     except (OSError, ValueError, RuntimeError):
         # A broken stderr stream must not interrupt the delivery worker.
         pass
+
+
+# Keep the subject stable for mail filters. Highlight the event inside each delivery.
+EVENT_STYLES = {
+    "started": ("🔵", "#1e40af", "#eff6ff"),
+    "complete": ("✅", "#166534", "#f0fdf4"),
+    "failed": ("❌", "#991b1b", "#fef2f2"),
+    "cancelled": ("🟠", "#92400e", "#fffbeb"),
+}
+
+
+def event_style(title):
+    return EVENT_STYLES.get(title.rsplit(" ", 1)[-1], ("ℹ️", "#334155", "#f1f5f9"))
+
+
+def email_html(title, body):
+    icon, ink, background = event_style(title)
+    details = "<br>".join(html.escape(line) for line in body.splitlines())
+    return (
+        '<div style="font:15px/1.6 Arial,sans-serif;color:#1e293b;max-width:620px">'
+        f'<div style="background-color:{background};color:{ink};border-left:5px solid {ink};'
+        f'padding:12px 16px;font-size:18px"><strong>{icon} {html.escape(title)}</strong></div>'
+        f'<div style="padding:12px 16px;overflow-wrap:anywhere">{details}</div></div>'
+    )
+
+
+def telegram_text(title, body):
+    icon, _, _ = event_style(title)
+    return f"{icon} <b>{html.escape(title, quote=False)}</b>\n\n{html.escape(body, quote=False)}"
 
 
 class Alerts:
@@ -213,8 +243,8 @@ class Alerts:
             self.audit("alert-triggered", **detail, count=None if lookup else len(targets[channel]))
         if not channels:
             return
-        body = "%s\n%s: %s\nID: %s\n%s" % (
-            title, kind, " ".join(str(name).split())[:180], ident, utc())
+        body = "%s: %s\nID: %s\n%s" % (
+            kind, " ".join(str(name).split())[:180], ident, utc())
         if source:
             body += "\nSource project: " + str(source)
         if job:
@@ -265,7 +295,9 @@ class Alerts:
         mode = cfg.get("security", "starttls")
         msg = EmailMessage()
         msg["From"], msg["To"], msg["Subject"] = cfg["from"], address, title
-        msg.set_content(body)
+        icon, _, _ = event_style(title)
+        msg.set_content(f"{icon} {title}\n\n{body}")
+        msg.add_alternative(email_html(title, body), subtype="html")
         port = int(cfg.get("port", {"ssl": 465, "starttls": 587, "plain": 25}[mode]))
         if mode == "ssl":
             client = smtplib.SMTP_SSL(cfg["host"], port, timeout=8, context=ssl.create_default_context())
@@ -288,7 +320,8 @@ class Alerts:
             client = http.client.HTTPSConnection("api.telegram.org", timeout=8)
         try:
             client.request("POST", "/bot%s/sendMessage" % self.cfg["telegram_token"],
-                           json.dumps({"chat_id": chat, "text": body}), {"Content-Type": "application/json"})
+                           json.dumps({"chat_id": chat, "text": telegram_text(title, body), "parse_mode": "HTML"}),
+                           {"Content-Type": "application/json"})
             response = client.getresponse()
             try:
                 data = json.loads(response.read(65536))

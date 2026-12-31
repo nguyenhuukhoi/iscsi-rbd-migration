@@ -23,6 +23,15 @@
 
 Mỗi job đã bắt đầu có tin bắt đầu và tin kết quả khi hoàn tất, lỗi hoặc bị hủy. Job bị bỏ qua không có tin. Ví dụ tiêu đề thư khi rollback thành công là `[migrate] Rollback complete`. Dùng ID tài nguyên và mã job trong tin để đối chiếu với lịch sử.
 
+Tên sự kiện được in đậm ở đầu tin Telegram và trên nền màu trong email HTML. Bản email văn bản thuần vẫn có biểu tượng và tên sự kiện. Tiêu đề thư giữ tiền tố `[migrate]` để dùng với bộ lọc hiện có.
+
+| Trạng thái | Ví dụ dòng đầu |
+|---|---|
+| Bắt đầu | 🔵 **[migrate] Migrate started** |
+| Thành công | ✅ **[migrate] Rollback complete** |
+| Lỗi | ❌ **[migrate] Dry run failed** |
+| Đã hủy | 🟠 **[migrate] Migrate cancelled** |
+
 ## Cấu hình trên máy runner
 
 ### 1. Chọn kênh gửi và người nhận cố định

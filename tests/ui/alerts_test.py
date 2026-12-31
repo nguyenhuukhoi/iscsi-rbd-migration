@@ -1,5 +1,6 @@
 """Isolated SMTP sink, mocked Telegram, real web + runner with fake migrate."""
 import email
+from email import policy
 import io
 import json
 import os
@@ -14,12 +15,13 @@ from unittest.mock import patch
 sys.path[:0] = [os.path.dirname(os.path.abspath(__file__)), sys.argv[1]]
 import harness as H
 from harness import VM1, VM2, ok
-from migui.alerts import Alerts
+from migui.alerts import Alerts, email_html, telegram_text
 from migui.oidc import addresses
 from migratetool.config import parse_conf_file
 
 messages = []
 bodies = []
+html_bodies = []
 
 
 class Sink(socketserver.StreamRequestHandler):
@@ -36,8 +38,9 @@ class Sink(socketserver.StreamRequestHandler):
                     if part == b".\r\n":
                         break
                     lines.append(part)
-                msg = email.message_from_bytes(b"".join(lines))
-                bodies.append(msg.get_payload(decode=True))
+                msg = email.message_from_bytes(b"".join(lines), policy=policy.default)
+                bodies.append(msg.get_body(preferencelist=("plain",)).get_payload(decode=True))
+                html_bodies.append(msg.get_body(preferencelist=("html",)).get_content())
                 messages.append((msg["To"], msg["Subject"]))
             self.wfile.write(b"250 ok\r\n")
 
@@ -99,6 +102,9 @@ ALERT_MAP_FILE='{mapping.name}'
            messages == expected and job["state"] == "FAIL", messages)
         ok("Plan, migration and rollback emails keep resource IDs and omit operator",
            len(bodies) == len(expected) and all(b"ID: " in body and b"Operator:" not in body for body in bodies))
+        ok("SMTP delivers the highlighted event and plain text with the same subject",
+           all(subject in plain.decode() and subject in rich and "<strong>" in rich and "Operator:" not in rich
+               for (_, subject), plain, rich in zip(expected, bodies, html_bodies)))
         with open(s.runner_log.name) as log:
             journal = [json.loads(line.split(" ", 1)[1]) for line in log if line.startswith("migui-alert ")]
         dry = [d for d in journal if d["subject"] == "[migrate] Dry run failed" and d["ident"] == VM2]
@@ -193,6 +199,9 @@ ALERT_MAP_FILE='{mapping.name}'
         texts = [json.loads(c.args[2])["text"] for c in conn.request.call_args_list]
         ok("Telegram keeps resource ID and omits operator",
            len(texts) == 2 and all(VM1 in body and "Operator:" not in body for body in texts))
+        ok("Telegram sends an HTML bold event with status icon",
+           all(text.startswith("🔵 <b>[migrate] Migrate started</b>\n\n") for text in texts)
+           and all(json.loads(c.args[2])["parse_mode"] == "HTML" for c in conn.request.call_args_list))
         ok("Telegram sends once per signed chat ID", [json.loads(c.args[2])["chat_id"]
            for c in conn.request.call_args_list] == ["-100123", "456"])
         ok("Telegram TLS tunnel targets port 443", conn.set_tunnel.call_args.args == ("api.telegram.org", 443))
@@ -350,4 +359,10 @@ ALERT_MAP_FILE='{mapping.name}'
         ok("OpenID no result is visible per event and Telegram still sends",
            [kw["job"] for action, kw in logs if action == "alert-skipped" and kw["route"] == "openid"]
            == ["job2", "job3"] and any(kw["route"] == "project_map" for action, kw in logs if action == "alert-sent"))
+for event, icon in (("started", "🔵"), ("complete", "✅"), ("failed", "❌"), ("cancelled", "🟠")):
+    title = "[migrate] Rollback " + event
+    detail = "vm: <app> & db"
+    ok("Highlight and escape resource names for " + event,
+       all(icon in text and text.count(title) == 1 and "&lt;app&gt; &amp; db" in text
+           for text in (email_html(title, detail), telegram_text(title, detail))))
 sys.exit(H.total())
