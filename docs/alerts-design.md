@@ -83,4 +83,6 @@ Cấu hình hoặc danh sách không hợp lệ có thể chặn khởi động 
 
 Thời gian chờ kết nối SMTP và Telegram là 8 giây. Tiến trình tra Keystone có giới hạn 45 giây. Mỗi lần tra có thể cần một yêu cầu cho mỗi user đủ điều kiện sơ bộ. Danh sách bị cắt hoặc còn trang tiếp theo sẽ bị từ chối để tránh gửi theo kết quả thiếu. Runner không tự thử lại và không khôi phục hàng đợi khi khởi động lại.
 
+Worker ghi vào stderr để systemd thu vào [journal của runner](alerts.md#xem-lúc-runner-gửi-tin). Mỗi lần thử gửi có đích nhận, tiêu đề, trạng thái và thời gian thực hiện khi kết thúc. Dùng `alert_id` để đối chiếu với audit. Chỉ journal ghi rõ địa chỉ người nhận.
+
 Các điểm kiểm tra trong mã gồm [web.py](../migui/web.py) cho phiên, [common.py](../migui/common.py) cho định dạng, [runner.py](../migui/runner.py) cho sự kiện và [alerts_test.py](../tests/ui/alerts_test.py) cho kiểm thử. Xem [cách đọc audit](alerts.md#kiểm-tra-và-xử-lý-lỗi) khi điều tra một job.

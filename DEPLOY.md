@@ -400,6 +400,8 @@ Khi `MIG_ALERT_OPENID_EMAIL=0`, VM nguồn `web-legacy` chuyển sang project đ
 
 Sau khi thay đổi `migrate.conf`, chờ runner rảnh rồi chạy `systemctl restart migui-runner`. Khi chỉ sửa file map, Plan lại hoặc mở lại xác nhận rollback để nạp danh sách mới.
 
+Dùng `sudo journalctl -fu migui-runner -o cat` để [xem lúc runner gửi tin](docs/alerts.md#xem-lúc-runner-gửi-tin). Journal chứa email và Chat ID đầy đủ, cần giới hạn quyền truy cập.
+
 Kiểm tra bằng `python3 -I tests/ui/alerts_test.py .` từ thư mục repo trên Linux. Test dùng SMTP loopback và Telegram giả. Runner gửi bất đồng bộ theo hàng đợi trong RAM, không thử lại. Restart có thể làm mất tin chờ. Trong audit, mỗi lần SMTP hoặc Telegram chấp nhận một tin có một dòng `alert-sent`. `alert-failed` là lỗi gửi, `alert-dropped` là hàng đợi đầy. Xem [cách theo dõi từng sự kiện](docs/alerts.md#theo-dõi-từng-sự-kiện) để tra nguồn người nhận, số lượng, lý do bỏ qua và mã lỗi theo từng kênh. Lỗi gửi không đổi kết quả job. Hook sau đây vẫn hoạt động độc lập.
 
 ### Hook thông báo

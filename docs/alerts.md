@@ -141,6 +141,27 @@ journalctl -u migui-runner -n 50 --no-pager
 tail -F /var/log/migui/audit.jsonl | grep --line-buffered 'alert-'
 ```
 
+### Xem lúc runner gửi tin
+
+Trên host convert, mở journal trước khi chạy Plan, migrate hoặc rollback.
+
+```bash
+sudo journalctl -fu migui-runner -o cat | grep --line-buffered '^migui-alert '
+```
+
+Mỗi người nhận có một dòng `sending` ngay trước khi worker gọi SMTP hoặc Telegram và một dòng `sent` hoặc `failed` sau khi kết thúc. Ví dụ rút gọn với hai kênh của cùng một sự kiện.
+
+```text
+migui-alert {"alert_id":"a1","channel":"telegram","state":"sending","subject":"[migrate] Dry run failed","to":"-1001234567890"}
+migui-alert {"alert_id":"a1","channel":"telegram","state":"failed","http_status":400,"reason":"Bad Request: chat not found","to":"-1001234567890"}
+migui-alert {"alert_id":"a1","channel":"email","state":"sending","subject":"[migrate] Dry run failed","to":"admin@example.org"}
+migui-alert {"alert_id":"a1","channel":"email","state":"sent","smtp_code":250,"elapsed_ms":140,"to":"admin@example.org"}
+```
+
+`sent` nghĩa là dịch vụ đã chấp nhận yêu cầu. Telegram có thể trả thêm `message_id`. SMTP được relay chấp nhận vẫn có thể bị lọc ở bước phát thư. Khi không thấy `sending`, tra audit để kiểm tra có sự kiện, có người nhận và có bị bỏ qua hay không.
+
+**Quyền riêng tư** — journal ghi đầy đủ email và Chat ID của từng người nhận. Giới hạn quyền xem journal và che các trường này trước khi chia sẻ. Runner không ghi token, mật khẩu, nội dung tin hay toàn bộ phản hồi API. Trường `reason` chỉ hiển thị một số thông báo Telegram đã biết.
+
 ### Theo dõi từng sự kiện
 
 Nếu có `jq`, lệnh sau in các cột thời gian UTC, mã sự kiện, ID tài nguyên, tên sự kiện, kênh, nguồn người nhận, trạng thái, thứ tự người nhận, tổng số, lý do và mã lỗi. Chạy trước khi bấm Plan.
@@ -166,7 +187,7 @@ Ví dụ rút gọn cho một VM bị `PLAN-FAIL` khi cả hai kênh đều đư
 
 - Dùng `detail.alert_id` để nối các dòng cùng sự kiện. Mỗi lần bắt đầu và kết thúc có mã riêng. Dùng `job` để theo dõi suốt job. Plan chưa có mã job nên đối chiếu `session` và `detail.ident`.
 - `route` cho biết danh sách đến từ `admin` (Plan lỗi), `confirm` (nhập tay), `project_map` (file map), `default` (mặc định chung) hay `openid` (Keystone). `emails` là SMTP, `chats` là Telegram.
-- `alert-triggered` ghi nhận kênh được chọn trước khi xếp hàng. Với OpenID, `count` ban đầu là `null` vì worker chưa tra Keystone. Xem `alert-sent` hoặc `alert-failed` cho từng người nhận. Chỉ số `recipient_index` bắt đầu từ 1, sau khi loại trùng. Log không chứa địa chỉ đích, Chat ID, token, nội dung thư hoặc phản hồi thô.
+- `alert-triggered` ghi nhận kênh được chọn trước khi xếp hàng. Với OpenID, `count` ban đầu là `null` vì worker chưa tra Keystone. Xem `alert-sent` hoặc `alert-failed` cho từng người nhận. Chỉ số `recipient_index` bắt đầu từ 1, sau khi loại trùng. Audit không chứa địa chỉ đích, Chat ID, token, nội dung thư hoặc phản hồi thô.
 - `alert-skipped` ghi lý do bỏ qua. `transport_disabled` nghĩa là chưa bật kênh, `no_recipients` là danh sách trống, `openid_unavailable` là không lấy được email. `not_plan_fail` đi kèm kết quả như `SKIP(status)` khi cả hai kênh đều không được kích hoạt. Plan thành công vẫn không tạo sự kiện alert.
 - `alert-failed` ghi loại lỗi và mã nếu có. Xem `http_status` cho Telegram, `smtp_code` cho SMTP, `verify_code` cho chứng chỉ và `errno` cho lỗi hệ thống. Ví dụ HTTP 400 cần kiểm tra Chat ID và quyền truy cập của bot. Không kết luận nguyên nhân chỉ từ mã HTTP.
 - `alert-map-error` ghi lỗi đọc file map trước khi tạo đợt, ví dụ `FileNotFoundError` với `errno=2`. Kiểm tra đường dẫn hoặc bỏ `ALERT_MAP_FILE` nếu không dùng. Đây là lỗi cấu hình, không phải sự kiện gửi tin.

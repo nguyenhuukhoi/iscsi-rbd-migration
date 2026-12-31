@@ -1,5 +1,6 @@
 """Isolated SMTP sink, mocked Telegram, real web + runner with fake migrate."""
 import email
+import io
 import json
 import os
 import socketserver
@@ -94,6 +95,13 @@ ALERT_MAP_FILE='{mapping.name}'
         s.wait(lambda: len(messages) >= len(expected), "SMTP deliveries", secs=8)
         ok("Dry-run errors only to admin, migrate/rollback only to confirmed recipients",
            messages == expected and job["state"] == "FAIL", messages)
+        with open(s.runner_log.name) as log:
+            journal = [json.loads(line.split(" ", 1)[1]) for line in log if line.startswith("migui-alert ")]
+        dry = [d for d in journal if d["subject"] == "[migrate] Dry run failed" and d["ident"] == VM2]
+        ok("Runner journal pairs SMTP start and acceptance with actual admin and subject",
+           len(dry) == 4 and [d["state"] for d in dry] == ["sending", "sent"] * 2
+           and dry[0]["alert_id"] == dry[1]["alert_id"] and dry[0]["to"] == admin
+           and dry[1]["smtp_code"] == 250 and dry[1]["elapsed_ms"] >= 0)
         records = [r for r in s.audit_lines() if r["action"].startswith("alert-")]
         events = [r["detail"] for r in records if r["action"] == "alert-sent"]
         ok("Plan failure audit identifies VM without job and records disabled Telegram",
@@ -131,7 +139,7 @@ ALERT_MAP_FILE='{mapping.name}'
         s.stop()
         server.shutdown()
 
-    with patch("migui.alerts.http.client.HTTPSConnection") as https:
+    with patch("migui.alerts.http.client.HTTPSConnection") as https, patch("sys.stderr", new_callable=io.StringIO) as journal:
         settings = {k: v for k, (v, _) in parse_conf_file(f.name).items()}
         settings.update(MIG_ALERT_TELEGRAM_TOKEN="123:dummy", MIG_ALERT_DEFAULT_CHATS="-200")
         mapping.seek(0)
@@ -169,9 +177,14 @@ ALERT_MAP_FILE='{mapping.name}'
         chat = transport.recipients({"chats": ["-100123", "456", "456"]})
         conn = https.return_value
         conn.getresponse.return_value.status = 200
-        conn.getresponse.return_value.read.return_value = b'{"ok":true}'
+        conn.getresponse.return_value.read.return_value = b'{"ok":true,"result":{"message_id":123,"text":"hidden"}}'
         transport.send(chat, "Migrate started", "vm", "app01", VM1, "test", routes=manual)
         transport.pending.join()
+        entries = [json.loads(line.split(" ", 1)[1]) for line in journal.getvalue().splitlines()]
+        ok("Telegram journal identifies each destination and receipt",
+           [d["state"] for d in entries] == ["sending", "sent"] * 2 and entries[0]["to"] == "-100123"
+           and entries[1]["http_status"] == 200 and entries[1]["message_id"] == 123
+           and entries[3]["to"] == "456" and "hidden" not in journal.getvalue())
         ok("Telegram sends once per signed chat ID", [json.loads(c.args[2])["chat_id"]
            for c in conn.request.call_args_list] == ["-100123", "456"])
         ok("Telegram TLS tunnel targets port 443", conn.set_tunnel.call_args.args == ("api.telegram.org", 443))
@@ -196,6 +209,9 @@ ALERT_MAP_FILE='{mapping.name}'
             transport.send(dict(targets, chats=["-100123"]), "Migrate failed", "vm", "app01", VM1, "test",
                            routes=manual)
             transport.pending.join()
+        ok("Journal includes failure codes, never token, body or SMTP error text",
+           all(x in journal.getvalue() for x in ('"http_status":400', '"smtp_code":550', '"verify_code":20'))
+           and all(x not in journal.getvalue() for x in ("123:dummy", "hidden", "app01", "private@example.org")))
         failures = [kw for a, kw in audit if a[0] == "alert-failed"]
         ok("HTTP, SMTP and certificate failure codes without raw response or addresses",
            len(failures) == 3 and failures[0]["http_status"] == 400 and failures[1]["smtp_code"] == 550
@@ -241,8 +257,8 @@ ALERT_MAP_FILE='{mapping.name}'
     cohort, routes = alerts.resolve("admin", {}, projects)
     ok("Default OpenID suppresses mapped email but preserves mapped Telegram", cohort == {"emails": [], "chats": ["-400"]})
     cache = {}
-    with patch.object(alerts, "lookup", return_value=found) as lookup, patch.object(alerts, "_telegram") as telegram, \
-            patch.object(alerts, "_email") as mail:
+    with patch.object(alerts, "lookup", return_value=found) as lookup, patch.object(alerts, "_telegram", return_value={}) as telegram, \
+            patch.object(alerts, "_email", return_value={}) as mail:
         for event in ("Migrate started", "Migrate complete"):
             alerts.send(cohort, event, "vm", "app01", VM1, "test", job="job1", project_id="src", cache=cache, routes=routes)
         alerts.pending.join()

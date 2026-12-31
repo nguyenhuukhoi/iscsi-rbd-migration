@@ -1,18 +1,20 @@
-"""Optional runner-only notification transports. Never log addresses, URLs or message bodies."""
+"""Runner-only notifications. Only the service journal includes delivery destinations."""
 import http.client
 import json
 import os
-import subprocess
 import queue
 import re
 import secrets
 import smtplib
 import ssl
+import subprocess
+import sys
 import threading
+import time
 from email.message import EmailMessage
 from urllib.parse import urlsplit
 
-from .common import Reject, check_recipients, utc
+from .common import Reject, check_recipients, dumps, scrub_obj, utc
 
 
 def parse_settings(settings):
@@ -54,8 +56,14 @@ def parse_settings(settings):
 
 
 class TelegramError(Exception):
-    def __init__(self, status):
+    def __init__(self, status, description=None):
         self.status = status
+        # Only known diagnostics may reach the journal. Never echo an arbitrary API response.
+        self.reason = description if description in (
+            "Bad Request: chat not found", "Unauthorized", "Forbidden: bot was blocked by the user",
+            "Forbidden: bot was kicked from the supergroup chat", "Forbidden: user is deactivated",
+            "Forbidden: bot can't initiate conversation with a user",
+        ) else None
         super().__init__("Telegram delivery failed")
 
 
@@ -73,6 +81,19 @@ def failure_detail(exc):
     elif isinstance(exc, OSError) and exc.errno is not None:
         detail["errno"] = exc.errno
     return detail
+
+
+def delivery_log(state, attempt, address, **result):
+    """One flushed stderr line per actual attempt or outcome, separate from shared audit."""
+    try:
+        entry = dict(state=state, alert_id=attempt["alert_id"], job=attempt["job"],
+                     ident=attempt["ident"], route=attempt["route"], to=address,
+                     channel="telegram" if attempt["channel"] == "chats" else "email",
+                     subject=attempt["event"], **result)
+        print("migui-alert " + dumps(scrub_obj(entry)), file=sys.stderr, flush=True)
+    except (OSError, ValueError, RuntimeError):
+        # A broken stderr stream must not interrupt the delivery worker.
+        pass
 
 
 class Alerts:
@@ -210,11 +231,19 @@ class Alerts:
                     deliver = self._telegram if channel == "chats" else self._email
                     for index, address in enumerate(addresses, 1):
                         attempt = dict(detail, recipient_index=index, count=len(addresses))
+                        delivery_log("sending", attempt, address)
+                        started = time.monotonic()
                         try:
-                            deliver(address, title, body)
+                            result = deliver(address, title, body)
                         except Exception as exc:
-                            self.audit("alert-failed", **attempt, **failure_detail(exc))
+                            failure = failure_detail(exc)
+                            reason = exc.reason if isinstance(exc, TelegramError) else None
+                            delivery_log("failed", attempt, address, **failure, reason=reason,
+                                         elapsed_ms=round((time.monotonic() - started) * 1000))
+                            self.audit("alert-failed", **attempt, **failure)
                         else:
+                            delivery_log("sent", attempt, address, **result,
+                                         elapsed_ms=round((time.monotonic() - started) * 1000))
                             self.audit("alert-sent", **attempt)
             finally:
                 self.pending.task_done()
@@ -236,6 +265,8 @@ class Alerts:
             if cfg.get("user"):
                 client.login(cfg["user"], cfg["password"])
             client.send_message(msg)
+        # smtplib.sendmail raises SMTPDataError unless the DATA response is 250.
+        return {"smtp_code": 250}
 
     def _telegram(self, chat, title, body):
         if self.proxy.hostname:
@@ -247,7 +278,16 @@ class Alerts:
             client.request("POST", "/bot%s/sendMessage" % self.cfg["telegram_token"],
                            json.dumps({"chat_id": chat, "text": body}), {"Content-Type": "application/json"})
             response = client.getresponse()
-            if response.status != 200 or not json.loads(response.read(65536)).get("ok"):
-                raise TelegramError(response.status)
+            try:
+                data = json.loads(response.read(65536))
+            except (ValueError, UnicodeError):
+                raise TelegramError(response.status) from None
+            if not isinstance(data, dict) or response.status != 200 or data.get("ok") is not True:
+                raise TelegramError(response.status, data.get("description") if isinstance(data, dict) else None)
+            result = data.get("result")
+            receipt = {"http_status": response.status}
+            if isinstance(result, dict) and type(result.get("message_id")) is int:
+                receipt["message_id"] = result["message_id"]
+            return receipt
         finally:
             client.close()
