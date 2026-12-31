@@ -1,7 +1,7 @@
 """Copies of the source security groups at the destination (P6, the default; --no-copy-secgroup opts out).
 
 Every group on a source port is '<AZ>-<source name>' in the destination project (azname.resolve):
-  - one group of that name exists: used as is, its rules are not compared;
+  - one group of that name exists: compare rules and warn on differences, then reuse it unchanged;
   - none: 'migrate' creates it (never 'plan'), with the source group's description and stateful flag,
     deletes the egress rules Neutron puts in every new group, then recreates each source rule: direction,
     ethertype, protocol, port range (ICMP type/code), remote CIDR, description;

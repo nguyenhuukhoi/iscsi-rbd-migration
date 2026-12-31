@@ -106,6 +106,20 @@ Volume rời chỉ dùng nhóm lưu trữ `--volume-type`, `--az`, `--volume-az`
 
 Với `--plan-jobs` lớn hơn 1, mỗi plan child chạy trong session riêng, không có controlling terminal, nên credentials phải không tương tác: openrc không được `read` từ `/dev/tty` hay hỏi mật khẩu kiểu `getpass`, nếu không plan song song sẽ lỗi; cần nhập tay thì dùng `--plan-jobs 1`.
 
+### Security group của VM khi migrate
+
+Mặc định, tool đọc các security group (SG) gắn trên **từng port của VM**. Ví dụ port 1 có `web`, port 2 có `db` và `default`. Với AZ đích `AZ1`, port 1 nhận `AZ1-web`, port 2 nhận `AZ1-db` và `AZ1-default`. Các SG khác trong project chỉ được xét nếu rule của SG cần tạo tham chiếu tới chúng.
+
+| Kết quả Plan | Hành vi khi migrate |
+|---|---|
+| `will create` | Tạo SG, xóa rule tự sinh trên bản mới rồi tạo lại các rule nguồn, gộp rule tương đương. Giữ chiều ingress/egress, IPv4/IPv6, protocol, port hoặc ICMP type/code, CIDR, mô tả và ánh xạ remote SG sang ID đích. |
+| `found` | Dùng lại SG đích nguyên trạng. Kiểm tra `WARN` về rule thiếu, thừa hoặc không so sánh được. Tool không tự đồng bộ rule hoặc duyệt tiếp các SG tham chiếu qua SG đã có. |
+| `remote address group` trên SG cần tạo | Plan báo lỗi. Phải chuẩn bị SG đích phù hợp hoặc chọn SG đích bằng `--security-group`. |
+
+Ví dụ nếu rule của `web` cho phép kết nối từ SG `client`, khi tạo `AZ1-web` tool cũng tìm hoặc tạo `AZ1-client`. Tham chiếu này không tự gắn `AZ1-client` vào port của VM. Cần kiểm tra các port của máy khách ở đích đã thuộc SG đó hay chưa.
+
+**Trước khi chạy**, xem kỹ `missing`, `extra` và `HALF-MADE COPY` trong Plan. Các cảnh báo này không chặn migrate. Rollback giữ SG đích vì VM khác có thể đang dùng. Port tắt port security không nhận SG. `--volumes-only` không tạo port hay sao chép SG.
+
 ## 4. Cấu hình và map
 
 File `/opt/mig/migrate.conf`, hoặc env `MIG_CONF`, chỉ là dữ liệu `KEY=VALUE`, có thể có `export`, nháy, comment. Không chạy `source`, `if` hoặc mở rộng `$VAR`. Openrc là shell tin cậy, xem [DEPLOY.md](DEPLOY.md#3-openrc-hai-cloud).
