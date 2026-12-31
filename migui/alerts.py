@@ -5,6 +5,7 @@ import os
 import subprocess
 import queue
 import re
+import secrets
 import smtplib
 import ssl
 import threading
@@ -52,6 +53,28 @@ def parse_settings(settings):
     return cfg
 
 
+class TelegramError(Exception):
+    def __init__(self, status):
+        self.status = status
+        super().__init__("Telegram delivery failed")
+
+
+def failure_detail(exc):
+    # Never copy exception text, remote responses or recipient dictionaries into audit.
+    detail = {"error": type(exc).__name__}
+    if isinstance(exc, TelegramError):
+        detail["http_status"] = exc.status
+    elif isinstance(exc, ssl.SSLCertVerificationError):
+        detail["verify_code"] = getattr(exc, "verify_code", None)
+    elif isinstance(exc, smtplib.SMTPResponseException):
+        detail["smtp_code"] = exc.smtp_code
+    elif isinstance(exc, smtplib.SMTPRecipientsRefused) and exc.recipients:
+        detail["smtp_code"] = next(iter(exc.recipients.values()))[0]
+    elif isinstance(exc, OSError) and exc.errno is not None:
+        detail["errno"] = exc.errno
+    return detail
+
+
 class Alerts:
     def __init__(self, audit, settings, cli_python=None, env=None):
         self.audit = audit
@@ -96,18 +119,25 @@ class Alerts:
                             })
                         except Reject as exc:
                             raise Reject(400, "ALERT_MAP_FILE line %d: %s" % (num, exc.message)) from None
-            except (OSError, UnicodeError):
+            except (OSError, UnicodeError) as exc:
+                self.audit("alert-map-error", **failure_detail(exc))
                 raise Reject(400, "Cannot read ALERT_MAP_FILE") from None
         return projects
 
     def resolve(self, source, overrides, projects):
         """Resolve each channel independently, once per source, never by destination."""
         mapped = projects.get(source, {})
-        result = {key: overrides.get(key) or mapped.get(key) or fallback
-                  for key, fallback in self.defaults.items()}
-        if self.cfg["openid"] and not overrides.get("emails"):
-            result["emails"] = []
-        return result
+        targets, routes = {}, {}
+        for key, fallback in self.defaults.items():
+            if overrides.get(key):
+                targets[key], routes[key] = overrides[key], "confirm"
+            elif key == "emails" and self.cfg["openid"]:
+                targets[key], routes[key] = [], "openid"
+            elif mapped.get(key):
+                targets[key], routes[key] = mapped[key], "project_map"
+            else:
+                targets[key], routes[key] = fallback, "default"
+        return targets, routes
 
     def lookup(self, project_id):
         if not project_id:
@@ -118,7 +148,8 @@ class Alerts:
                                 env=self.env, timeout=45, check=True)
         return json.loads(result.stdout)
 
-    def openid_emails(self, cache, project_id, job):
+    def openid_emails(self, cache, project_id, context):
+        job = context["job"]
         key = ("project", project_id) if isinstance(project_id, str) else ("project", None)
         if key not in cache:
             reason = "no eligible OpenID email"
@@ -129,16 +160,28 @@ class Alerts:
             cache[key] = (emails, reason)
         emails, reason = cache[key]
         if not emails and job not in cache.setdefault("warned_jobs", set()):
-            self.audit("alert-warning", job=job, channel="emails", reason=reason, source_project_id=project_id)
+            self.audit("alert-warning", **context, reason=reason, source_project_id=project_id)
             cache["warned_jobs"].add(job)
         return emails
 
     def send(self, targets, event, kind, name, ident, operator, job=None, rc=None, source=None,
-             project_id=None, cache=None):
-        lookup = cache is not None and self.cfg["openid"] and self.cfg.get("smtp") and not targets["emails"]
-        if not any(targets.values()) and not lookup:
-            return
+             project_id=None, cache=None, *, routes, session=None):
         title = "[migrate] " + event
+        context = dict(alert_id=secrets.token_hex(8), job=job, session=session, event=title,
+                       kind=kind, ident=ident, source=source)
+        channels = {}
+        for channel, enabled in (("chats", self.cfg["telegram_token"]), ("emails", self.cfg.get("smtp"))):
+            route = routes[channel]
+            lookup = route == "openid"
+            detail = dict(context, channel=channel, route=route)
+            if not enabled or (not targets[channel] and not lookup):
+                reason = "transport_disabled" if not enabled else "no_recipients"
+                self.audit("alert-skipped", **detail, count=0, reason=reason)
+                continue
+            channels[channel] = detail
+            self.audit("alert-triggered", **detail, count=None if lookup else len(targets[channel]))
+        if not channels:
+            return
         body = "%s\n%s: %s\nID: %s\nOperator: %s\n%s" % (
             title, kind, " ".join(str(name).split())[:180], ident, operator, utc())
         if source:
@@ -148,26 +191,33 @@ class Alerts:
         if rc is not None:
             body += "\nExit code: %s" % rc
         try:
-            self.pending.put_nowait((targets, title, body, job, project_id, cache if lookup else None))
+            self.pending.put_nowait((targets, title, body, channels, project_id, cache))
         except queue.Full:
-            self.audit("alert-dropped", job=job, event=event)
+            for detail in channels.values():
+                self.audit("alert-dropped", **detail, reason="queue_full")
 
     def _worker(self):
         while True:
-            targets, title, body, job, project_id, cache = self.pending.get()
-            for channel, deliver in (("chats", self._telegram), ("emails", self._email)):
-                addresses = targets[channel]
-                if channel == "emails" and cache is not None:
-                    addresses = self.openid_emails(cache, project_id, job)
-                for address in addresses:
-                    try:
-                        deliver(address, title, body)
-                    except Exception as exc:
-                        # Exceptions can include the bot token or the recipient.
-                        self.audit("alert-failed", job=job, event=title, channel=channel, error=type(exc).__name__)
-                    else:
-                        self.audit("alert-sent", job=job, event=title, channel=channel)
-            self.pending.task_done()
+            targets, title, body, channels, project_id, cache = self.pending.get()
+            try:
+                for channel, detail in channels.items():
+                    addresses = targets[channel]
+                    if detail["route"] == "openid":
+                        addresses = self.openid_emails(cache, project_id, detail)
+                        if not addresses:
+                            self.audit("alert-skipped", **detail, count=0, reason="openid_unavailable")
+                            continue
+                    deliver = self._telegram if channel == "chats" else self._email
+                    for index, address in enumerate(addresses, 1):
+                        attempt = dict(detail, recipient_index=index, count=len(addresses))
+                        try:
+                            deliver(address, title, body)
+                        except Exception as exc:
+                            self.audit("alert-failed", **attempt, **failure_detail(exc))
+                        else:
+                            self.audit("alert-sent", **attempt)
+            finally:
+                self.pending.task_done()
 
     def _email(self, address, title, body):
         cfg = self.cfg["smtp"]
@@ -198,6 +248,6 @@ class Alerts:
                            json.dumps({"chat_id": chat, "text": body}), {"Content-Type": "application/json"})
             response = client.getresponse()
             if response.status != 200 or not json.loads(response.read(65536)).get("ok"):
-                raise RuntimeError("Telegram delivery failed")
+                raise TelegramError(response.status)
         finally:
             client.close()

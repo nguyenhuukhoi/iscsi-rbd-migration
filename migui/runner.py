@@ -652,7 +652,11 @@ class Runner:
         for (ident, ip), info, row in zip(items, known, rows):
             if row.get("result") == "PLAN-FAIL":
                 self.alerts.send(self.alerts.admin, "Dry run failed", kind, info.get("name") or ident,
-                                 ident, operator, source=(info.get("project") or {}).get("src"))
+                                 ident, operator, session=session, source=(info.get("project") or {}).get("src"),
+                                 routes={"emails": "admin", "chats": "admin"})
+            elif row.get("result") not in ("PLAN-OK", "READY"):
+                self.audit("alert-skipped", session=session, event="Plan", kind=kind, ident=ident,
+                           channel="both", reason="not_plan_fail", result=row.get("result"))
             if row.get("result") not in ("PLAN-OK", "READY"):
                 continue
             by_name = by_name or needs_name(kind, row.get("effective"), options, ip)  # D2
@@ -1126,10 +1130,10 @@ class Runner:
     def job_alert(self, b, j, status):
         action = "Rollback" if j.kind == "rollback" else "Migrate"
         source = (j.projects or {}).get("src")
-        targets = self.alerts.resolve(source, b.recipients, b.alert_map)
+        targets, routes = self.alerts.resolve(source, b.recipients, b.alert_map)
         self.alerts.send(targets, action + " " + status, j.kind, j.name, j.ident, j.operator,
                          job=j.id, rc=j.rc, source=source, project_id=getattr(j, "source_project_id", None),
-                         cache=b.openid_cache)
+                         cache=b.openid_cache, routes=routes, session=j.session)
 
     def run_job(self, b, j):
         j.state, j.t_start = "RUNNING", utc()

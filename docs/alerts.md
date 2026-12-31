@@ -141,6 +141,36 @@ journalctl -u migui-runner -n 50 --no-pager
 tail -F /var/log/migui/audit.jsonl | grep --line-buffered 'alert-'
 ```
 
+### Theo dõi từng sự kiện
+
+Nếu có `jq`, lệnh sau in các cột thời gian UTC, mã sự kiện, ID tài nguyên, tên sự kiện, kênh, nguồn người nhận, trạng thái, thứ tự người nhận, tổng số, lý do và mã lỗi. Chạy trước khi bấm Plan.
+
+```bash
+sudo tail -n 0 -F /var/log/migui/audit.jsonl | jq --unbuffered -r '
+  select(.action | startswith("alert-")) |
+  .detail as $d |
+  [.ts, $d.alert_id, $d.ident, $d.event, $d.channel, $d.route, .action,
+   $d.recipient_index, $d.count, ($d.reason // $d.error),
+   ($d.http_status // $d.smtp_code // $d.verify_code // $d.errno)] | @tsv'
+```
+
+Ví dụ rút gọn cho một VM bị `PLAN-FAIL` khi cả hai kênh đều được cấu hình.
+
+| alert_id | Kênh | Nguồn | Trạng thái | Chi tiết |
+|---|---|---|---|---|
+| a1 | chats | admin | alert-triggered | 1 chat |
+| a1 | emails | admin | alert-triggered | 2 email |
+| a1 | chats | admin | alert-failed | Telegram trả HTTP 400 |
+| a1 | emails | admin | alert-sent | Người nhận 1/2 |
+| a1 | emails | admin | alert-failed | Người nhận 2/2 bị từ chối, SMTP 550 |
+
+- Dùng `detail.alert_id` để nối các dòng cùng sự kiện. Mỗi lần bắt đầu và kết thúc có mã riêng. Dùng `job` để theo dõi suốt job. Plan chưa có mã job nên đối chiếu `session` và `detail.ident`.
+- `route` cho biết danh sách đến từ `admin` (Plan lỗi), `confirm` (nhập tay), `project_map` (file map), `default` (mặc định chung) hay `openid` (Keystone). `emails` là SMTP, `chats` là Telegram.
+- `alert-triggered` ghi nhận kênh được chọn trước khi xếp hàng. Với OpenID, `count` ban đầu là `null` vì worker chưa tra Keystone. Xem `alert-sent` hoặc `alert-failed` cho từng người nhận. Chỉ số `recipient_index` bắt đầu từ 1, sau khi loại trùng. Log không chứa địa chỉ đích, Chat ID, token, nội dung thư hoặc phản hồi thô.
+- `alert-skipped` ghi lý do bỏ qua. `transport_disabled` nghĩa là chưa bật kênh, `no_recipients` là danh sách trống, `openid_unavailable` là không lấy được email. `not_plan_fail` đi kèm kết quả như `SKIP(status)` khi cả hai kênh đều không được kích hoạt. Plan thành công vẫn không tạo sự kiện alert.
+- `alert-failed` ghi loại lỗi và mã nếu có. Xem `http_status` cho Telegram, `smtp_code` cho SMTP, `verify_code` cho chứng chỉ và `errno` cho lỗi hệ thống. Ví dụ HTTP 400 cần kiểm tra Chat ID và quyền truy cập của bot. Không kết luận nguyên nhân chỉ từ mã HTTP.
+- `alert-map-error` ghi lỗi đọc file map trước khi tạo đợt, ví dụ `FileNotFoundError` với `errno=2`. Kiểm tra đường dẫn hoặc bỏ `ALERT_MAP_FILE` nếu không dùng. Đây là lỗi cấu hình, không phải sự kiện gửi tin.
+
 | Hiện tượng | Kiểm tra |
 |---|---|
 | Runner không khởi động | Kiểm tra quyền file, tên khóa, cặp user/password, kênh đã cấu hình cho từng danh sách admin và mặc định |
