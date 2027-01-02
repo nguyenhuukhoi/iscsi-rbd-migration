@@ -699,6 +699,43 @@ const invWith = (hosts, projects) => ({ data: { source: { hosts, projects }, des
 }
 // v1: keep the old request/stream/locking tests above, and exercise the new safety boundaries.
 {
+  const rows = ['vm-2','vm-1'].map(ident=>({ident,result:'PLAN-OK'}));
+  const t = boot(true, {'/api/plan':()=>planStream(rows,{jobs:['a','b']},0)});
+  await sleep(40);
+  await t.$('vm-load').fire('click');
+  const search = async q => { t.$('vm-search').value=q; await t.$('vm-search').fire('input'); };
+  const boxes = () => all(t.$('vm-rows'),e=>e.type==='checkbox' && !e.disabled);
+  const numbers = () => all(t.$('vm-rows'),e=>e.className==='vm-order').map(e=>e.textContent).filter(Boolean);
+  for (const q of ['app02','app01']) {
+    await search(q);
+    const cb = boxes()[0]; cb.checked=true; await cb.fire('change');
+    await search('');
+  }
+  ok('VM search, tick, clear and search again preserves both checks in table order',
+     boxes().length===2 && boxes().every(cb=>cb.checked) && numbers().join()==='1,2');
+  await search('app02');
+  ok('VM search counts the selected VM hidden by the filter',t.$('vm-hidden-count').textContent.includes('1 VM'));
+  await t.$('vm-load').fire('click');
+  ok('VM reload while filtering preserves eligible selections by UUID', numbers().join()==='2' && t.$('vm-selected').textContent==='2');
+  await t.$('vm-plan').fire('click');
+  const ids = JSON.parse(t.calls.find(c=>c.path==='/api/plan').body).items.map(i=>i.ident);
+  ok('VM Plan includes hidden selections in table order',ids.join()==='vm-1,vm-2',ids);
+  const k=t.win.miguiTest.state.vm;
+  ok('VM Plan results retain table order when the second VM finishes first',
+     k.batch.rows.map(r=>r.ident).join()===ids.join());
+  await search('');
+  const cb=boxes()[0]; cb.checked=false; await cb.fire('change');
+  ok('VM selection change removes stale Plan results',!k.batch && !k.panel && numbers().join()==='1');
+}
+{
+  const t=boot(true,{'/api/plan':()=>planStream([{ident:'vm-1',result:'PLAN-OK'}],{jobs:['a']},0)});
+  await sleep(40);
+  await t.$('vm-load').fire('click'); await t.$('vm-select-shown').fire('click');
+  await t.$('vm-plan').fire('click');
+  ok('VM missing a Plan result is named and Confirm is blocked',
+     !t.win.miguiTest.state.vm.batch && t.$('vm-to-confirm').disabled && texts(t.$('vm-plan-panel')).some(s=>s.includes('app02') && s.includes('Thiếu')));
+}
+{
   const t = boot(true); await sleep(40);
   await t.$('vm-load').fire('click'); await t.$('vm-select-shown').fire('click');
   const h = t.win.miguiTest, k = h.state.vm;

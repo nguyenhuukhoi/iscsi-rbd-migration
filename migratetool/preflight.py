@@ -6,6 +6,7 @@ import json
 import os
 import re
 import shutil
+from collections import Counter
 
 from . import azname, config, proc, secgroups
 from .context import flavor_name
@@ -57,18 +58,104 @@ def dst_server_groups_named(r, name):
             for g in groups if g.get("Name") == name]
 
 
-def dst_group_rules(r, gid):
-    """C11: {rule: value text} of a destination server group ('server group show <id> -f json'); None when unreadable."""
-    res = r.dst.run("server", "group", "show", gid, "-f", "json", stderr=proc.DEVNULL)
+def group_detail(r, gid):
     try:
-        rules = json.loads(res.stdout or "{}").get("rules") if res.rc == 0 else None
-    except (ValueError, AttributeError):
-        return None
+        group = r.dst.json("server", "group", "show", gid, "-f", "json", stderr=proc.DEVNULL)
+        return group if isinstance(group, dict) else {}
+    except (Die, ValueError):
+        return {}
+
+
+def group_rules(group):
+    """C11: normalize rules from both JSON and older OSC text output."""
+    rules = group.get("rules")
     if rules in (None, "", "{}"):
         return {}
     if isinstance(rules, str):
         return dict(re.findall(r"([^\s,=]+)='?([^',]*)'?", rules))
     return {str(k): jqs(v) for k, v in rules.items() if k} if isinstance(rules, dict) else None
+
+
+def member_hosts(r, members):
+    """One project listing for larger groups. Fall back to individual shows for missing hosts."""
+    listed = {}
+    if len(members) > 1:
+        try:
+            rows = r.dst.json("server", "list", "--long", "-f", "json", stderr=proc.DEVNULL)
+            listed = {s["ID"]: s.get("Host") for s in rows if isinstance(s, dict) and s.get("ID")}
+        except (Die, ValueError, TypeError):
+            pass
+    for sid in members:
+        host = listed.get(sid)
+        if not host:
+            try:
+                server = r.dst.json("server", "show", sid, "-f", "json", stderr=proc.DEVNULL)
+                host = server.get("OS-EXT-SRV-ATTR:host")
+            except (Die, ValueError, AttributeError):
+                host = None
+        if host and host not in ("None", "-", "N/A"):
+            yield host
+
+
+def group_placement(r, c, name, policy, group, gid=None):
+    """Bound placement by Nova group policy only. Unknown member hosts cannot reduce the upper bound."""
+    if policy not in ("anti-affinity", "soft-anti-affinity", "affinity", "soft-affinity"):
+        return
+    az = r.opts.dest_az or (r.prefix if not r.opts.server_group else "")
+    pin = r.opts.dst_host
+    label = "server group %s (%s, AZ %s%s)" % (name, policy, az or "any", ", host " + pin if pin else "")
+    try:
+        services = r.dst.json("compute", "service", "list", "--service", "nova-compute", "-f", "json",
+                              stderr=proc.DEVNULL)
+        if not isinstance(services, list) or any(
+                not isinstance(s, dict) or not all(s.get(k) for k in ("Host", "State", "Status"))
+                or (az and not s.get("Zone")) for s in services):
+            raise ValueError
+        hosts = {s["Host"] for s in services if s["State"] == "up" and s["Status"] == "enabled"
+                 and (not az or s["Zone"] == az) and (not pin or s["Host"] == pin)}
+    except (Die, ValueError, TypeError):
+        out("  WARN  %s: cannot read destination compute services, placement not checked" % label)
+        return
+
+    members = group.get("members")
+    occupied = Counter(member_hosts(r, members)) if isinstance(members, list) else Counter()
+    if not isinstance(members, list) or sum(occupied.values()) < len(members):
+        out("  WARN  %s: destination membership or member host unreadable, placement check incomplete" % label)
+
+    soft = policy.startswith("soft-")
+    if "anti-" in policy:
+        rules = group_rules(group)
+        try:
+            limit = int(rules.get("max_server_per_host", 1))
+            if limit < 1 or (gid and not group):
+                raise ValueError
+        except (ValueError, TypeError, AttributeError):
+            out("  WARN  %s: cannot determine max_server_per_host" % label)
+            if hosts:
+                return
+            limit = 1
+        free = sum(max(0, limit - occupied[h]) for h in hosts)
+        detail = "%s: %d eligible hosts, max_server_per_host=%d, at most %d free slots" % (
+            label, len(hosts), limit, free)
+        if free:
+            c.info(detail)
+            try:
+                project = r.dst.project_id()
+            except Die:
+                out("  WARN  %s: cannot resolve project for batch check" % label)
+                return
+            r.group_capacity = {"scope": [project, gid, name, az, pin], "free": free,
+                                "level": "WARN" if soft else "FAIL", "detail": detail}
+            return
+    else:
+        detail = "%s: no eligible common host for group members" % label
+        if hosts and len(occupied) <= 1 and set(occupied) <= hosts:
+            c.info("%s: common host possible (%d eligible hosts)" % (label, len(hosts)))
+            return
+    if soft:
+        out("  WARN  " + detail)
+    else:
+        c.failed(detail)
 
 
 def _rules_text(rules):
@@ -134,11 +221,13 @@ def server_group_preflight(r, st, c):
     if not dlist:
         r.ksg_create = True
         out("  OK    will create %s (policy %s)" % (r.ksg_dst, r.ksg_policy))
+        group_placement(r, c, r.ksg_dst, r.ksg_policy, {"members": [], "rules": r.ksg_rules})
     elif len(dlist) == 1:
         did, dpol = dlist[0]
         if dpol == r.ksg_policy:
             # C11: a group reused must also have the source group's rules (max_server_per_host ...).
-            drules = dst_group_rules(r, did)
+            group = group_detail(r, did)
+            drules = group_rules(group) if group else None
             want = {str(k): jqs(v) for k, v in r.ksg_rules.items() if k}
             if drules is not None and drules != want:
                 c.failed("server group %s exists at the destination (%s) with rules %s, the source group %s has %s — "
@@ -146,6 +235,7 @@ def server_group_preflight(r, st, c):
                          % (r.ksg_dst, did, _rules_text(drules), sname, _rules_text(want), did))
             else:
                 out("  OK    server group %s exists (%s, policy %s): reused" % (r.ksg_dst, did, r.ksg_policy))
+                group_placement(r, c, r.ksg_dst, dpol, group, did)
         else:
             c.failed("server group %s has policy %s at the destination, source group %s has %s — to use it "
                      "anyway pass --server-group %s (or --no-server-group)" % (r.ksg_dst, dpol, sname, r.ksg_policy, did))
@@ -827,6 +917,8 @@ def preflight(r, st):
                     pols = [_policy_text(jq_alt(g.get("Policy"), g.get("Policies"), "unknown"), joiner=",")
                             for g in hits]
                     out("  INFO  server group %s policy: %s" % (o.server_group, "\n".join(pols)))
+                    gid = hits[0]["ID"]
+                    group_placement(r, c, hits[0]["Name"], pols[0], group_detail(r, gid), gid)
                 elif not hits:
                     c.failed("server group %s not found in the destination project — create it first: openstack "
                              "server group create --policy anti-affinity %s" % (o.server_group, o.server_group))

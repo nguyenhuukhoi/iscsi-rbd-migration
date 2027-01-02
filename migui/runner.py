@@ -761,6 +761,7 @@ class Runner:
         each ident stay whole ({"planning"}, its {"line"}s, its {"row"}); a lock keeps two children's sends apart.
         The rows come back in the order of items."""
         rows = [None] * len(items)
+        deferred = [False] * len(items)
         mu = threading.Lock()
 
         def locked_send(obj):
@@ -780,6 +781,10 @@ class Runner:
             row["ident"], row["argv"] = ident, ["migrate"] + args
             row.setdefault("name", info.get("name"))
             rows[k] = row
+            cap = row.get("group_capacity")
+            if len(items) > 1 and row.get("result") == "PLAN-OK" and cap:
+                deferred[k] = True
+                return
             locked_send({"row": row})
 
         jobs = self.cfg.plan_jobs
@@ -791,6 +796,27 @@ class Runner:
         else:
             for k in range(len(items)):
                 one(k)
+        # Each CLI invocation saw just one VM. Finalize grouped rows only once the full demand is known.
+        pending = {}
+        for row, wait in zip(rows, deferred):
+            if wait:
+                pending.setdefault(tuple(row["group_capacity"]["scope"]), []).append(row)
+        for batch in pending.values():
+            cap = min((row["group_capacity"] for row in batch), key=lambda c: c["free"])
+            if len(batch) <= cap["free"]:
+                continue
+            level = cap["level"]
+            message = "%s, batch needs %d" % (cap["detail"], len(batch))
+            for row in batch:
+                on_line, _ = self.plan_lines(send, [row["ident"]])
+                on_line("  %s  %s" % (level, message))
+                row["checks"].append({"level": level, "text": message})
+                row["counts"][level.lower()] += 1
+                if level == "FAIL":
+                    row.update(result="PLAN-FAIL", info=message)
+        for row, wait in zip(rows, deferred):
+            if wait:
+                send({"row": row})
         return rows
 
     # --- 1.0.0 helpers ---------------------------------------------------------------------------------------------

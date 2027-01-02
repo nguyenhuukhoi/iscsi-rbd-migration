@@ -23,6 +23,7 @@ class Run:
         self.ksg_policy = ""
         self.ksg_rules = {}
         self.ksg_id = ""
+        self.group_capacity = None
         # P6: name prefix of the destination copies (azname.resolve; None = not asked yet, "" = unresolved),
         # the security group copy plan (secgroups.Plan), the destination's network extension aliases, and
         # the source ports whose dns_name is copied (by port index)

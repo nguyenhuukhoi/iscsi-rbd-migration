@@ -49,7 +49,10 @@ def cmd_plan(r, st):
                                                jqs(v.get("bootable"))))
     good = preflight(r, st)
     if jsonout.EFFECTIVE_LINE:  # plan --json: what 'migrate' would run with (and D16 facts), for the parent's row
-        jsonout.emit_json({"effective": r.opts.effective(r, st, "vm"), "facts": plan_facts(r, st)},
+        facts = plan_facts(r, st)
+        if r.group_capacity:
+            facts["group_capacity"] = r.group_capacity
+        jsonout.emit_json({"effective": r.opts.effective(r, st, "vm"), "facts": facts},
                           prefix=contract.PROGRESS_PREFIX, cfg=r.cfg)
     if not good:
         raise Exit(1)

@@ -69,6 +69,14 @@ try:
        re.match(r"^[0-9a-f]{64}$", batch.get("fingerprint") or "") and re.match(r"^[0-9a-f]{64}$", batch.get("conf_digest") or "")
        and batch.get("impact") == {"vms": 3, "volumes": 4, "gb": 32, "stop_source": 3, "detach_ports": 3}
        and batch.get("rule") == {"mode": "count", "expect": ["3"]} and batch.get("session") == ses["session"], batch)
+    s.control({"world_extra": {"server_group": "web-anti"}})
+    shortage = s.plan([VM1, VM2], {"az": "AZ1", "server_group": "web-anti"}).json
+    ok("parallel Plan rejects both members sharing a single anti-affinity slot before Confirm",
+       not shortage["batch"] and len(shortage["rows"]) == 2 and
+       sum(e == "line" and "batch needs 2" in data["text"] for e, data in shortage["events"]) == 2 and all(
+           row["result"] == "PLAN-FAIL" and row["counts"]["fail"] == 1 and "batch needs 2" in row["info"]
+           for row in shortage["rows"]), [(r["result"], r.get("info")) for r in shortage["rows"]])
+    s.control({})
     # C5: the conf changes between plan and run
     with open(conf, "a") as f:
         f.write("MIG_AZ=AZ1\n")

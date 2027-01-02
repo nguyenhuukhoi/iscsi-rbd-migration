@@ -549,7 +549,7 @@ class Runner:
             def copy(line):
                 lf.write(line)
                 lf.flush()
-                if tee:
+                if tee and not (verb == "plan" and not self.s.json and line.startswith(contract.PROGRESS_PREFIX)):
                     with self._out:
                         sys.stdout.write(prefix + line)
                         sys.stdout.flush()
@@ -689,6 +689,8 @@ class Runner:
         else:
             for r in todo_plan:
                 self.plan_row(r, vmx, tee, "")
+        if len(todo_plan) > 1:
+            self.check_group_batches(todo_plan)
         self.show("Plan:")
         for r in self.rows:
             if r.res != "PLAN-FAIL":
@@ -791,6 +793,29 @@ class Runner:
                 r.res = "SKIP(not-run)"
         self.summary()
 
+    @staticmethod
+    def check_group_batches(rows):
+        """One VM per child. Reject the whole oversubscribed group before any cutover."""
+        groups = {}
+        for row in rows:
+            if row.res == "PLAN-OK":
+                facts = {}
+                read_plan_log(row.log, facts)
+                cap = facts.get("group_capacity")
+                if cap:
+                    groups.setdefault(tuple(cap["scope"]), []).append((row, cap))
+        for batch in groups.values():
+            cap = min((c for _, c in batch), key=lambda c: c["free"])
+            if len(batch) <= cap["free"]:
+                continue
+            line = "  %s  %s, batch needs %d" % (cap["level"], cap["detail"], len(batch))
+            out(line)
+            for row, _ in batch:
+                with open(row.log, "a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+                if cap["level"] == "FAIL":
+                    row.res, row.info = "PLAN-FAIL", line
+
     def plan_row(self, r, vmx, tee, prefix, own_group=False):
         """The plan child of one row; sets r.res (PLAN-OK, PLAN-FAIL, SKIP(ephemeral-root)) and r.info. own_group: see
         child() (the parallel plan only)."""
@@ -800,7 +825,7 @@ class Runner:
         # 'migrate plan' (and 'plan volume') shows each preflight as it runs; inside 'migrate migrate'
         # and 'migrate volume' it goes to the log only. With --json the child also prints its effective
         # options as one '@@ {"effective": ...}' line (single.py takes the marker off before the options).
-        marker = ["--json"] if s.json else []
+        marker = ["--json"] if s.json or len(self.rows) > 1 else []
         if self.child(r, "plan", marker + vmx + s.passed, f, tee=tee, prefix=prefix, own_group=own_group) == 0:
             r.res = "PLAN-OK"
         else:

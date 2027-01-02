@@ -246,7 +246,11 @@ SG mặc định mang tên `<AZ>-<source-name>`. Prefix lấy AZ hiệu lực ho
 
 SG tồn tại được so rule (`rule_key`, `rule_warnings`): direction, ethertype, protocol, port range/ICMP type-code, remote CIDR/group đã map. Không dùng description hoặc stateful làm khóa so rule. Thiếu/thừa là WARN, không tự sửa. Bản mang `mig-copy of` thiếu rule thêm WARN `HALF-MADE COPY`; **không phải FAIL**. Dừng vận hành để kiểm và xóa/tạo lại chỉ khi không còn người dùng group đó.
 
-Server group mặc định theo nguồn, tên cùng prefix, policy và rules. Trùng tên khác policy/rules hoặc nhiều group thì FAIL; explicit `--server-group` là quyết định override. Khi client từ chối `--rule`, code WARN rồi tạo không rules. Lỗi đọc rules đích có thể trở thành `{}` trong `dst_group_rules`, vì vậy rule rỗng không chứng minh API đã đọc thành công. Rollback giữ group.
+Server group mặc định theo nguồn, tên cùng prefix, policy và rules. Trùng tên khác policy/rules hoặc nhiều group thì FAIL. `--server-group` chọn trực tiếp group đích. Khi client từ chối `--rule`, code WARN rồi tạo không rules. Rollback giữ group.
+
+`preflight.group_placement` lọc compute theo trạng thái, AZ và host chỉ định, rồi đối chiếu host của các thành viên hiện có. Với anti-affinity, số chỗ tối đa bằng tổng `max(0, max_server_per_host - số thành viên trên host)` qua các host hợp lệ. Thành viên chưa rõ host sinh WARN và không bị trừ vào một host tùy ý. Với affinity, cần một host chung hợp lệ. Kiểm tra này không mô phỏng Nova Scheduler.
+
+CLI selector và UI runner đều lập Plan từng VM. Trường `group_capacity` trong kết quả Plan mang khóa gồm project đích, ID group (tên nếu chưa tạo), AZ và host chỉ định. Mỗi bên gom các dòng PLAN-OK cùng khóa, dùng số chỗ nhỏ nhất quan sát được và so với số VM trong nhóm trước khi xác nhận. Thiếu chỗ tạo FAIL cho cả nhóm hoặc WARN nếu policy mềm. Runner chỉ phát kết quả cuối mỗi dòng một lần để Confirm và alert Plan dùng cùng kết quả.
 
 ### 6.2. Catalog dòng preflight
 

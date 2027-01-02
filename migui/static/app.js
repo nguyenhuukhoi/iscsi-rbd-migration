@@ -532,8 +532,11 @@
     flash('');
     $('vm-load-cmd').textContent = (r.data.argv || []).join(' ');
     $('vm-load-time').textContent = '· ' + ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',') + ' s';
+    const previous = S.vm.sel;
     S.vm.rows = r.data.data.rows || [];
-    S.vm.sel.clear();
+    S.vm.sel = new Set(S.vm.rows.filter(row => previous.has(row.id) && vmEligible(row)).map(row => row.id));
+    const dropped = previous.size - S.vm.sel.size;
+    if (dropped) flash('Đã bỏ ' + dropped + ' VM khỏi lựa chọn vì không còn trong danh sách hoặc không đủ điều kiện. Kiểm tra lại trước khi Plan.', 'info');
     S.vm.plan = {};
     S.vm.batch = null; S.vm.stale = false; if (S.confirm?.kind === 'vm') S.confirm = null;
     $('vm-table-title').textContent = 'Instance trên ' + summarize(picked, 'host', 'mọi host') + ' / '
@@ -550,6 +553,8 @@
     return hay.includes(q);
   }
   const vmEligible = (row) => row.result === 'selected' && !(row.state && row.state.live);
+  // The search box only changes visibility. Numbering, IP options and Plan share this table order.
+  const selectedVms = () => S.vm.rows.filter(row => S.vm.sel.has(row.id));
   function planCell(p, row) {
     const td = el('td', { class: 'nowrap' });
     if (row.state && (row.state.live || row.state.phase)) {
@@ -574,6 +579,7 @@
   }
   const orderLabels = new Map();
   function renderVm() {
+    invalidatePlan('vm');
     orderLabels.clear();
     const q = $('vm-search').value.trim().toLowerCase();
     const body = clear($('vm-rows'));
@@ -589,7 +595,8 @@
       cb.addEventListener('change', () => {
         if (cb.checked) S.vm.sel.add(row.id); else S.vm.sel.delete(row.id);
         tr.className = cb.checked ? 'selected' : '';
-        vmCounts();
+        if (invalidatePlan('vm')) renderVm();
+        else vmCounts();
       });
       const vols = row.volumes || [];
       const gb = vols.reduce((a, v) => a + (v.size || 0), 0);
@@ -606,7 +613,7 @@
       body.appendChild(tr);
     }
     if (shown < S.vm.rows.length) {
-      body.appendChild(el('tr', { class: 'dim' }, el('td', { colSpan: 11, class: 'small',
+      body.appendChild(el('tr', { class: 'dim' }, el('td', { colSpan: 12, class: 'small',
         text: (S.vm.rows.length - shown) + ' instance khác bị ẩn bởi ô tìm "' + $('vm-search').value + '" · xóa ô tìm để hiện lại' })));
     }
     if (!shown && !S.vm.rows.length) body.appendChild(el('tr',null,el('td',{colSpan:12},emptyState('Chọn host hoặc project nguồn rồi tải danh sách.', '#instance','Chọn bộ lọc nguồn'))));
@@ -615,10 +622,12 @@
   }
   function vmCounts() {
     invalidatePlan('vm');
-    const n = S.vm.sel.size;
-    const selected = S.vm.rows.filter(r => S.vm.sel.has(r.id));
+    const selected = selectedVms();
+    const n = selected.length;
     const order = new Map(selected.map((row, i) => [row.id, i + 1]));
     for (const [id, label] of orderLabels) label.textContent = order.has(id) ? String(order.get(id)) : '';
+    const hidden = selected.filter(row => !orderLabels.has(row.id)).length;
+    $('vm-hidden-count').textContent = hidden ? ' · ' + hidden + ' VM đã chọn đang ẩn, vẫn vào Plan' : '';
     $('vm-selection-summary').textContent = 'Đã chọn ' + n + ' VM · ' + selected.reduce((a,r)=>a+(r.volumes || []).length,0) + ' volume · ' + selected.reduce((a,r)=>a+(r.volumes || []).reduce((b,v)=>b+Number(v.size || 0),0),0) + ' GB';
     $('vm-next').setAttribute('aria-disabled', String(!n));
     $('vm-selected').textContent = String(n);
@@ -637,7 +646,7 @@
     show(box, $('o-ip').value === 'row');
     if ($('o-ip').value !== 'row') return;
     const body = el('tbody');
-    for (const row of S.vm.rows.filter(r => S.vm.sel.has(r.id))) {
+    for (const row of selectedVms()) {
       const input = el('input', {type:'text', class:'mono', value:S.vm.ip[row.id] || '', placeholder:'same', 'aria-label':'IP mới cho ' + (row.name || row.id)});
       const error = el('span', {class:'small red'});
       const validate = () => { const valid = validIpv4(input.value.trim()); input.setAttribute('aria-invalid', String(!valid)); error.textContent = valid ? '' : 'Nhập IPv4 hợp lệ'; input.setCustomValidity?.(error.textContent); };
@@ -881,7 +890,7 @@
     const P = { kind, t0: Date.now(), n: items.length, cur: 0, done: false, lost: false, msg: '',
       rows: items.map((it) => ({ ident: it.ident, name: names.get(it.ident) || it.ident, st: 'wait' })) };
     K.panel = P;
-    const rows = [];
+    P.uiFingerprint = requestedFingerprint;
     const redraw = () => (kind === 'vm' ? renderVm() : renderVol());
     renderPlanPanel(P);
     clearInterval(S.planTick);
@@ -898,7 +907,6 @@
           const x = P.rows.find((y) => y.ident === d.ident && y.g);
           if (x) planLine(x.g, d);
         } else if (ev === 'row') {
-          rows.push(d);
           K.plan[d.ident] = d;
           const x = P.rows.find((y) => y.ident === d.ident);
           if (x) {
@@ -909,8 +917,14 @@
           }
           redraw();
         } else if (ev === 'batch') {
-          K.batch = d ? Object.assign({ kind, rows: rows.slice(), at: Date.now() }, d, { uiFingerprint: requestedFingerprint }) : null;
-          flash(d ? '' : (kind === 'vm' ? 'Không VM nào PLAN-OK: sửa option rồi plan lại.' : 'Không volume nào sẵn sàng.'), 'info');
+          const rows = P.rows.map(x => x.row).filter(Boolean);
+          if (kind === 'vm' && rows.length !== items.length) {
+            P.msg = 'Thiếu kết quả Plan cho ' + P.rows.filter(x => !x.row).map(x => x.name).join(', ') + '. Hãy Plan lại.';
+            K.batch = null;
+          } else {
+            K.batch = d ? Object.assign({ kind, rows, at: Date.now() }, d, { uiFingerprint: requestedFingerprint }) : null;
+          }
+          flash(P.msg || (d ? '' : (kind === 'vm' ? 'Không VM nào PLAN-OK: sửa option rồi plan lại.' : 'Không volume nào sẵn sàng.')), 'info');
         } else if (ev === 'end') {
           P.done = true;
           P.secs = (Date.now() - P.t0) / 1000;
@@ -930,6 +944,7 @@
       if (!P.done || P.lost || P.msg) K.batch = null;
       if (requestedFingerprint !== selectionFingerprint(kind)) { K.batch = null; K.stale = true; }
       clearInterval(S.planTick);
+      P.finished = true;
       renderPlanPanel(P);
       redraw();
     }
@@ -948,7 +963,7 @@
   $('vm-plan').addEventListener('click', () => busy($('vm-plan'), 'Đang plan…', () => planning(async () => {
     if (!liveBoundsValid()) return flash('max-passes 1–50 và delta-limit 0–65536, số nguyên; để trống = mặc định');
     const rowMode = $('o-ip').value === 'row';
-    const items = S.vm.rows.filter((r) => S.vm.sel.has(r.id)).map((r) => {
+    const items = selectedVms().map((r) => {
       const it = { ident: r.id };
       if (rowMode && S.vm.ip[r.id]) it.ip = S.vm.ip[r.id];
       return it;
@@ -1725,9 +1740,15 @@
   }
   function invalidatePlan(kind) {
     const k = S[kind];
-    if (k.batch?.uiFingerprint && k.batch.uiFingerprint !== selectionFingerprint(kind)) {
+    const stamp = k.batch?.uiFingerprint || (kind === 'vm' && k.panel?.finished && k.panel.uiFingerprint);
+    if (stamp && stamp !== selectionFingerprint(kind)) {
       k.batch = null; k.plan = {}; k.stale = true;
       if (S.confirm?.kind === kind) S.confirm = null;
+      if (kind === 'vm' && k.panel?.finished) {
+        k.panel = null;
+        show(clear($('vm-plan-panel')), false);
+      }
+      return true;
     }
   }
   function confirmationMatches(b, text) {
@@ -1860,7 +1881,8 @@
   function previewOptions() {
     const o = vmOptions(), live = o.mode === 'live' || (!o.mode && defaultMode() === 'live');
     for (const id of ['o-max-passes','o-delta-limit']) { $(id).disabled = !live; $(id).closest?.('label')?.classList.toggle('hidden',!live); }
-    const row = S.vm.rows.find(r=>S.vm.sel.has(r.id));
+    const selected = selectedVms();
+    const row = selected[0];
     const args = ['migrate','migrate',row?.id || '<VM>'];
     const sample = {...o};
     if(row && $('o-ip').value === 'row' && S.vm.ip[row.id]) sample.ip=S.vm.ip[row.id];
@@ -1868,6 +1890,8 @@
     const danger = o.keep_source_ports || o.start_source || o.verify === 'none';
     const box = clear($('option-preview'));
     box.append(el('p',{text:S.vm.sel.size + ' VM · mode ' + (o.mode || 'theo mặc định') + ' · verify ' + (o.verify || 'theo mặc định')}),el('code',{class:'mono',text:args.join(' ')}),el('p',{text:o.volumes_only ? 'Chỉ sao chép volume. Nguồn giữ nguyên.' : 'Dừng nguồn khi cutover; tạo tài nguyên đích. ' + (o.start_source ? 'Bật lại nguồn sau khi xong.' : 'Nguồn để SHUTOFF + locked.')}));
+    if (selected.length) box.append(el('h3',{text:'Thứ tự Plan'}),el('ol',{class:'vm-plan-order'},
+      selected.map(vm => el('li',{title:vm.id,text:vm.name || vm.id}))));
     if (danger) box.append(el('p',{class:'msg err',text:'Ngoại lệ cần đối chiếu: ' + [o.keep_source_ports?'giữ port có nguy cơ trùng IP / split-brain':null,o.start_source?'bật nguồn có thể trùng dịch vụ':null,o.verify === 'none'?'không kiểm tra dữ liệu sau copy':null].filter(Boolean).join('; ')}));
   }
   function groupOptions() {

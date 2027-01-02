@@ -106,6 +106,18 @@ Volume rời chỉ dùng nhóm lưu trữ `--volume-type`, `--az`, `--volume-az`
 
 Với `--plan-jobs` lớn hơn 1, mỗi plan child chạy trong session riêng, không có controlling terminal, nên credentials phải không tương tác: openrc không được `read` từ `/dev/tty` hay hỏi mật khẩu kiểu `getpass`, nếu không plan song song sẽ lỗi; cần nhập tay thì dùng `--plan-jobs 1`.
 
+### Kiểm tra host cho server group khi Plan
+
+CLI và UI kiểm tra các compute host đích có trạng thái `up` và `enabled` trong AZ đã chọn. Nếu dùng `--dst-host`, chỉ host đó được tính. Plan xét cả group tự sao chép từ nguồn và group chọn bằng `--server-group`.
+
+* Với `anti-affinity`, mỗi host nhận tối đa `max_server_per_host` VM của group (mặc định 1). Plan trừ số thành viên đích đang nằm trên từng host rồi cộng số chỗ còn lại. Nếu thiếu chỗ, **tất cả VM đạt các kiểm tra khác trong cùng nhóm bị PLAN-FAIL**. Những nhóm khác vẫn có thể chạy.
+* Với `affinity`, các VM phải cùng host. Plan báo lỗi nếu các thành viên đích đã nằm trên nhiều host, host cần dùng không hợp lệ hoặc không còn host nào phù hợp.
+* Với `soft-anti-affinity` hoặc `soft-affinity`, vi phạm chính sách chỉ tạo `WARN`. Nếu không đọc được dịch vụ compute hoặc vị trí thành viên, kiểm tra sẽ cảnh báo phần thiếu thông tin. Plan vẫn chặn khi dữ liệu đã biết đủ để kết luận chính sách bắt buộc không thể thỏa mãn.
+
+Ví dụ, AZ có 3 host hợp lệ, 1 host đã chứa thành viên của group `anti-affinity` giới hạn 1 VM/host. Chọn thêm 3 VM cùng group sẽ thấy `at most 2 free slots, batch needs 3`. Hãy bổ sung host hoặc chọn AZ phù hợp rồi chạy lại Plan. Chia batch không làm tăng tổng số chỗ.
+
+Plan không giữ chỗ. Trước khi dừng từng VM nguồn, migrate kiểm tra lại trạng thái đích. Nova vẫn có thể báo `NoValidHost` do CPU, RAM, NUMA, aggregate, các điều kiện scheduler khác hoặc thay đổi sau khi kiểm tra. Để UI kiểm tra cả batch, cần cập nhật cả CLI và `migui-runner`.
+
 ### Security group của VM khi migrate
 
 Mặc định, tool đọc các security group (SG) gắn trên **từng port của VM**. Ví dụ port 1 có `web`, port 2 có `db` và `default`. Với AZ đích `AZ1`, port 1 nhận `AZ1-web`, port 2 nhận `AZ1-db` và `AZ1-default`. Các SG khác trong project chỉ được xét nếu rule của SG cần tạo tham chiếu tới chúng.

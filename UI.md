@@ -44,7 +44,9 @@ Doctor xanh cho phép inventory/list/plan/run VM hoặc volume trong phiên. Rol
 
 ## 4. Chọn Instance hoặc Volume
 
-Cột **Thứ tự** đánh số các VM đã chọn từ trên xuống theo bảng, kể cả khi tick ngược hoặc dán danh sách. Bỏ chọn một dòng sẽ cập nhật số ngay. Ô tìm chỉ ẩn dòng, kể cả dòng đã chọn. Sau Plan, xem thứ tự cuối cùng ở Xác nhận vì VM không đạt sẽ bị loại.
+Cột **Thứ tự** đánh số các VM đã chọn từ trên xuống theo bảng, kể cả khi tick ngược hoặc dán danh sách. Bỏ chọn một dòng sẽ cập nhật số ngay. Có thể tìm từng VM, tick rồi xóa ô tìm để tìm tiếp. VM bị ẩn vẫn giữ số và vẫn được gửi sang Plan. Bấm **Tải danh sách** sẽ giữ những UUID đã chọn còn đủ điều kiện trong danh sách mới và báo số VM bị bỏ nếu có.
+
+Kiểm tra **Thứ tự Plan** ở bước Tùy chọn trước khi bấm Plan. Kết quả hiển thị theo thứ tự bảng dù các VM hoàn tất kiểm tra song song. Khi thiếu kết quả, UI chỉ rõ VM cần kiểm tra và khóa Xác nhận. VM có kết quả PLAN-FAIL được loại khỏi đợt. Đổi lựa chọn sau khi Plan thì cần Plan lại.
 
 | Control | Tác dụng |
 |---|---|
@@ -88,6 +90,8 @@ Form VM nhóm Đích, Mạng, Lưu trữ, Tính toán, Live và Nâng cao. Form 
 | Start source, volumes-only | Ngoại lệ/luồng copy volume theo GUIDE |
 | Xem trước | Lệnh mẫu và tác động minh họa của lựa chọn hiện tại |
 | Plan N VM/volume | Gọi plan; panel hiện VM đang làm, check mới nhất, số xong, thời gian và log |
+
+Khi chọn nhiều VM cùng server group, Plan chờ kết quả từng VM để tính tổng số chỗ cần trên các host đích. Ví dụ `at most 1 free slots, batch needs 2` nghĩa là nhóm cần 2 chỗ nhưng chỉ còn tối đa 1. Với `anti-affinity`, cả nhóm thiếu chỗ sẽ hiện **PLAN-FAIL** và bị loại khỏi Confirm. Với `affinity`, Plan kiểm tra nhóm có thể cùng nằm trên một host. Policy `soft-*` chỉ cảnh báo. Xem [cách tính và giới hạn của Plan](GUIDE.md#kiểm-tra-host-cho-server-group-khi-plan).
 
 Không có control `--ephemeral-as-image` trong UI tĩnh. Nếu chính sách yêu cầu cờ này, dùng CLI với phê duyệt ngoại lệ. Các cờ bật như Start source và Keep source ports không có override tắt khi bỏ tick. Tick lại copy SG/server group cũng không phủ định `--no-copy-secgroup`/`--no-server-group` đã có trong MIG_DEFAULT_OPTS. Ô IP theo dòng rỗng cũng không override IP mặc định đã cấu hình. Kiểm **effective/from trong kết quả plan**.
 

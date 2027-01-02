@@ -895,6 +895,67 @@ w["dst"]["server_groups"]["g1"]["rules"] = {"max_server_per_host": 2}
 r = app(w, [("plan", "app01", ["--no-copy-secgroup", "--az", "AZ1"])])
 ok("C11 same rules: reused", r.rc == [0] and "server group AZ1-web-anti exists (g1, policy anti-affinity): reused" in r.out)
 
+# Destination group placement. Only one enabled, up host in AZ1.
+w = world()
+w["src"]["servers"]["srv-src-app02"] = dict(json.loads(json.dumps(w["src"]["servers"]["srv-src-app01"])), name="app02",
+                                            volumes=[{"Volume ID": "vol-src-root2", "Device": "/dev/vda"}], ports=[])
+w["src"]["volumes"]["vol-src-root2"] = dict(w["src"]["volumes"]["vol-src-root"])
+w["dst"]["compute_hosts"] = [{"host": "h1", "zone": "AZ1"}, {"host": "h2", "zone": "AZ1", "state": "down"},
+                             {"host": "h3", "zone": "AZ1", "status": "disabled"}, {"host": "h4", "zone": "nova"}]
+src_group = w["src"]["server_groups"]["anti"] = {"name": "web", "policy": "anti-affinity", "rules": {},
+                                                 "members": ["srv-src-app01", "srv-src-app02"]}
+az_opts = ["--no-copy-secgroup", "--az", "AZ1"]
+batch_args = ["plan", "--vm", "app01,app02"] + az_opts
+r = app(w, [("cli", batch_args + ["--json"])])
+batch_rows = json.loads(r.out)["rows"]
+ok("hard anti-affinity rejects both rows in the same AZ before cutover", r.rc == [1] and len(batch_rows) == 2
+   and all(row["result"] == "PLAN-FAIL" and "batch needs 2" in row["info"] and row["counts"]["fail"] == 1
+           for row in batch_rows), batch_rows)
+r = app(w, [("cli", batch_args)])
+ok("plain CLI also checks the entire batch", r.rc == [1] and "batch needs 2" in r.out, r.out[-700:])
+r = app(w, [("cli", ["migrate", "--yes", "--continue-on-error"] + batch_args[1:])])
+ok("migrate cannot start any child in an oversubscribed group even with --continue-on-error",
+   r.rc != [0] and "batch needs 2" in r.out and [child[0] for child in r.children] == ["plan", "plan"],
+   (r.rc, r.children, r.out[-700:]))
+src_group["policy"] = "soft-anti-affinity"
+r = app(w, [("cli", batch_args + ["--json"])])
+ok("soft anti-affinity warns but allows both rows", r.rc == [0] and all(
+    any(ch["level"] == "WARN" and "batch needs 2" in ch["text"] for ch in row["checks"])
+    for row in json.loads(r.out)["rows"]), r.out[-700:])
+src_group.update(policy="anti-affinity", rules={"max_server_per_host": 2})
+r = app(w, [("cli", batch_args + ["--json"])])
+ok("max_server_per_host allows two VMs on one host", r.rc == [0], r.out[-700:])
+w["dst"]["servers"]["old"] = {"name": "old", "OS-EXT-SRV-ATTR:host": "h1"}
+dst_group = w["dst"]["server_groups"]["g1"] = dict(src_group, name="AZ1-web", members=["old"])
+r = app(w, [("cli", batch_args + ["--json"])])
+ok("existing member uses one slot", r.rc == [1] and "at most 1 free slots, batch needs 2" in r.out, r.out[-700:])
+dst_group["rules"] = {}
+explicit = az_opts + ["--server-group", "g1"]
+r = app(w, [("plan", "app01", explicit)])
+ok("explicit destination group is full", r.rc == [1] and "at most 0 free slots" in r.out, r.out[-700:])
+w["dst"]["compute_hosts"].append({"host": "h5", "zone": "AZ1"})
+r = app(w, [("plan", "app01", explicit + ["--dst-host", "h1"])])
+ok("pinned host full despite another free host", r.rc == [1] and "at most 0 free slots" in r.out, r.out[-700:])
+w["dst"]["servers"]["old"].update(host="h1", status="ACTIVE")
+w["dst"]["servers"]["old2"] = {"name": "old2", "host": "h5", "status": "ACTIVE"}
+dst_group["members"] = ["old", "old2"]
+r = app(w, [("plan", "app01", explicit)])
+ok("two occupied hosts from the project listing", r.rc == [1] and "at most 0 free slots" in r.out, r.out[-700:])
+dst_group["members"] = ["unknown"]
+r = app(w, [("plan", "app01", explicit)])
+ok("unknown member warns instead of assuming a host", r.rc == [0] and "placement check incomplete" in r.out, r.out[-700:])
+dst_group["members"] = ["old"]
+dst_group["policy"] = "affinity"
+w["dst"]["servers"]["old"]["OS-EXT-SRV-ATTR:host"] = "h4"
+r = app(w, [("plan", "app01", explicit)])
+ok("hard affinity outside AZ fails", r.rc == [1] and "no eligible common host" in r.out, r.out[-700:])
+dst_group["policy"] = "soft-affinity"
+r = app(w, [("plan", "app01", explicit)])
+ok("soft affinity outside AZ warns", r.rc == [0] and "no eligible common host" in r.out, r.out[-700:])
+w["dst"]["service_list_fail"] = "Forbidden"
+r = app(w, [("plan", "app01", explicit)])
+ok("unreadable compute services only warn", r.rc == [0] and "placement not checked" in r.out, r.out[-700:])
+
 # ================================ D12, D16 ================================
 r = app(world(), [("migrate", "app01", PLAIN), ("cli", ["status", "--json"])])
 st_ = json.loads(r.outs[1])
